@@ -148,7 +148,8 @@ public final class Meter implements Modules.Factory {
         List<Boundary.Budget> budgets = new ArrayList<>();
         if (c.get("budget") != null) budgets.add(Boundary.parseBudget("default", c.get("budget"), "modules.meter.budget"));
         if (setup.boundary() != null && setup.boundary().budgets() != null) budgets.addAll(setup.boundary().budgets());
-        Map<String, double[]> spent = new HashMap<>(); // budget name + key -> {window start ms, cost}
+        Map<String, double[]> spent = new HashMap<>(); // budget name + key -> {window start ms, cost, window ms}
+        long[] swept = {0}; // when spend in windows that are over was last dropped
         final List<Plan> fPlans = plans;
         final Map<String, Object> fPricing = pricing;
         final boolean fixed = fixedPlan != null;
@@ -304,6 +305,10 @@ public final class Meter implements Modules.Factory {
                         u.plan = plan;
                         return u;
                     }).add(n);
+                    if (nowMs - swept[0] >= 60_000) { // spend in windows that are over
+                        spent.values().removeIf(sp -> nowMs - sp[0] >= sp[2]);
+                        swept[0] = nowMs;
+                    }
                     for (Boundary.Budget b : bs) {
                         if (b.shared() != null) {
                             if (n.cost > 0) b.shared().add(sharedId.apply(b), b.windowMs(), org.apicommons.line.Shared.windowStart(nowMs, b.windowMs()), n.cost);
@@ -311,7 +316,7 @@ public final class Meter implements Modules.Factory {
                         }
                         String k = bkey.apply(b);
                         double[] sp = spent.get(k);
-                        if (sp == null || nowMs - sp[0] >= b.windowMs()) spent.put(k, sp = new double[] {nowMs, 0});
+                        if (sp == null || nowMs - sp[0] >= b.windowMs()) spent.put(k, sp = new double[] {nowMs, 0, b.windowMs()});
                         sp[1] += n.cost;
                     }
                 }

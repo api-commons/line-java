@@ -15,7 +15,34 @@ import org.apicommons.line.Modules;
  * "default"; limits from its boundary chain ("boundary", "boundary-2", ...) count alongside it.
  */
 public final class RateLimit implements Modules.Factory {
-    private record Counter(Boundary.Limit limit, Map<String, long[]> windows) {}
+    static final class Counter {
+        final Boundary.Limit limit;
+        final Map<String, long[]> windows = new HashMap<>(); // key -> {window start ms, count}
+        private long swept;
+
+        Counter(Boundary.Limit limit) { this.limit = limit; }
+
+        /** Drops windows that are over, at most once a window, so a line that sees many
+         *  clients or consumers does not keep every one it ever saw. Returns how many are
+         *  still open. Callers hold the windows lock. */
+        int sweep(long now) {
+            if (now - swept >= limit.windowMs()) {
+                windows.values().removeIf(w -> now - w[0] >= limit.windowMs());
+                swept = now;
+            }
+            return windows.size();
+        }
+
+        /** Counts one hit for key at now; returns {count, reset ms}. */
+        long[] hit(String key, long now) {
+            synchronized (windows) {
+                sweep(now);
+                long[] win = windows.get(key);
+                if (win == null || now - win[0] >= limit.windowMs()) windows.put(key, win = new long[] {now, 0});
+                return new long[] {++win[1], win[0] + limit.windowMs() - now};
+            }
+        }
+    }
 
     @Override
     public Modules.Middleware build(Map<String, Object> block, Modules.Setup setup) throws Exception {
@@ -25,9 +52,9 @@ public final class RateLimit implements Modules.Factory {
             if (!(block.get("limit") instanceof Integer limit) || limit < 1) throw new ConfigError("modules.rateLimit.limit: must be at least 1");
             long length = Modules.duration(block.get("window"), "modules.rateLimit.window");
             if (length == 0) throw new ConfigError("modules.rateLimit.window: required");
-            counters.add(new Counter(new Boundary.Limit("default", limit, length, String.valueOf(block.getOrDefault("key", "ip"))), new HashMap<>()));
+            counters.add(new Counter(new Boundary.Limit("default", limit, length, String.valueOf(block.getOrDefault("key", "ip")))));
         }
-        if (setup.boundary() != null) for (Boundary.Limit l : setup.boundary().limits()) counters.add(new Counter(l, new HashMap<>()));
+        if (setup.boundary() != null) for (Boundary.Limit l : setup.boundary().limits()) counters.add(new Counter(l));
         List<String> policies = new ArrayList<>();
         for (Counter c : counters) {
             if (!Set.of("ip", "consumer", "global").contains(c.limit.key())) throw new ConfigError("rateLimit.key: " + c.limit.key() + " must be ip, consumer or global");
@@ -39,7 +66,15 @@ public final class RateLimit implements Modules.Factory {
             List<Counter> all = counters;
             String pol = policy;
             if (ex.state.get("planLimits") instanceof PlanLimits pl && pl.rate() != null) {
-                Counter pc = plans.computeIfAbsent(pl.id(), k -> new Counter(pl.rate(), new HashMap<>()));
+                Counter pc;
+                synchronized (plans) {
+                    long t = System.currentTimeMillis();
+                    plans.entrySet().removeIf(e -> { // settings replaced by a refresh, once their windows are over
+                        if (e.getKey().equals(pl.id())) return false;
+                        synchronized (e.getValue().windows) { return e.getValue().sweep(t) == 0; }
+                    });
+                    pc = plans.computeIfAbsent(pl.id(), k -> new Counter(pl.rate()));
+                }
                 all = new ArrayList<>(counters);
                 all.add(pc);
                 String p = "\"plan\";q=" + pc.limit.limit() + ";w=" + pc.limit.windowMs() / 1000;
@@ -66,11 +101,10 @@ public final class RateLimit implements Modules.Factory {
                     long start = org.apicommons.line.Shared.windowStart(now, c.limit.windowMs());
                     count = Math.round(c.limit.shared().add("rateLimit/" + c.limit.name() + "/" + key, c.limit.windowMs(), start, 1));
                     reset = start * 1000 + c.limit.windowMs() - now;
-                } else synchronized (c.windows) {
-                    long[] win = c.windows.get(key);
-                    if (win == null || now - win[0] >= c.limit.windowMs()) c.windows.put(key, win = new long[] {now, 0});
-                    count = ++win[1];
-                    reset = win[0] + c.limit.windowMs() - now;
+                } else {
+                    long[] h = c.hit(key, now);
+                    count = h[0];
+                    reset = h[1];
                 }
                 long t = (reset + 999) / 1000;
                 states.add("\"" + c.limit.name() + "\";r=" + Math.max(c.limit.limit() - count, 0) + ";t=" + t);
