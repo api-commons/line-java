@@ -111,7 +111,7 @@ public final class Meter implements Modules.Factory {
 
     @Override
     public Modules.Middleware build(Map<String, Object> block, Modules.Setup setup) throws Exception {
-        Map<String, Object> c = block == null ? Map.of() : Modules.strict(block, Set.of("currency", "expose", "prices", "plans", "budget"), "modules.meter");
+        Map<String, Object> c = block == null ? Map.of() : Modules.strict(block, Set.of("currency", "direction", "expose", "prices", "plans", "budget"), "modules.meter");
         String currency = c.get("currency") == null ? "USD" : String.valueOf(c.get("currency"));
         if (!currency.matches("[A-Z]{3}")) throw new ConfigError("modules.meter: currency: " + currency + " is not a three-letter currency code");
         List<Price> prices = new ArrayList<>();
@@ -151,7 +151,9 @@ public final class Meter implements Modules.Factory {
         final List<Plan> fPlans = plans;
         final Map<String, Object> fPricing = pricing;
         final boolean fixed = fixedPlan != null;
-        String direction = "forward".equals(setup.config().get("mode")) ? "consumed" : "produced";
+        Object d = c.get("direction");
+        if (d != null && !"produced".equals(d) && !"consumed".equals(d)) throw new ConfigError("modules.meter: direction: \"" + d + "\" must be produced or consumed");
+        final String direction = d != null ? (String) d : "forward".equals(setup.config().get("mode")) ? "consumed" : "produced";
         String name = setup.config().get("name") == null ? "line" : String.valueOf(setup.config().get("name"));
         String since = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         Map<List<String>, Counts> usage = new HashMap<>();

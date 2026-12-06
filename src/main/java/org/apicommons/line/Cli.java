@@ -166,6 +166,12 @@ public final class Cli {
 
     /** Writes a commented configuration that starts as it is. */
     public static InitResult init(String from, String outFile, String mode, String upstream, boolean force) throws Exception {
+        return init(from, outFile, mode, upstream, force, null);
+    }
+
+    public static InitResult init(String from, String outFile, String mode, String upstream, boolean force, String direction) throws Exception {
+        if (direction != null && !direction.isEmpty() && !direction.equals("produced") && !direction.equals("consumed"))
+            throw new ConfigError("--direction: \"" + direction + "\" must be produced or consumed");
         if (outFile == null || outFile.isEmpty()) outFile = "line.yaml";
         if (mode == null || mode.isEmpty()) mode = "reverse";
         Path out = Path.of(outFile);
@@ -190,7 +196,7 @@ public final class Cli {
             w.accept("# Where the line listens.");
             w.accept("listen: \":3128\"");
             w.accept("modules:");
-            meter(w, true);
+            meter(w, true, null);
             modules.add("meter");
             return finish(out, b.toString(), modules, List.of("line check " + outFile, "line " + outFile,
                     "HTTPS_PROXY=http://127.0.0.1:3128 <your application>", "curl http://127.0.0.1:3128/_line/usage"));
@@ -253,7 +259,7 @@ public final class Cli {
             w.accept("    openapi: " + q(spec));
             modules.add("routes");
         }
-        meter(w, false);
+        meter(w, false, direction);
         modules.add("meter");
         for (Map.Entry<String, Object> e : new TreeMap<>(schemes).entrySet()) {
             Map<String, Object> s = map(e.getValue());
@@ -274,16 +280,26 @@ public final class Cli {
                 "curl http://127.0.0.1:8080/_line/usage"));
     }
 
-    private static void meter(java.util.function.Consumer<String> w, boolean forward) {
-        if (forward) {
+    private static void meter(java.util.function.Consumer<String> w, boolean forward, String direction) {
+        boolean consumed = "consumed".equals(direction);
+        if (consumed) {
+            w.accept("  # The economics of what your application consumes from this provider: calls, bytes,");
+            w.accept("  # AI tokens and cost, by operation and model. Point your SDK's base URL at this line.");
+            w.accept("  # Usage is served at /_line/usage, to this machine only.");
+            w.accept("  meter:");
+            w.accept("    direction: consumed");
+            w.accept("    expose: /_line/usage");
+        } else if (forward) {
             w.accept("  # The economics of what your application consumes: calls, bytes, AI tokens and cost,");
             w.accept("  # by the provider called. Usage is served at /_line/usage, to this machine only.");
         } else {
             w.accept("  # The economics of this API: calls, bytes, AI tokens and cost, by operation and");
             w.accept("  # consumer. Usage is served at /_line/usage, to this machine only.");
         }
-        w.accept("  meter:");
-        w.accept("    expose: /_line/usage");
+        if (!consumed) {
+            w.accept("  meter:");
+            w.accept("    expose: /_line/usage");
+        }
         w.accept("    # Add prices to see cost (the first matching rule applies; errors are never priced):");
         w.accept("    # prices:");
         if (forward) {
@@ -313,7 +329,7 @@ public final class Cli {
     /** Runs init, check or explain; returns the exit code. */
     static int run(String cmd, List<String> args) {
         boolean json = false, force = false;
-        String from = null, out = "line.yaml", mode = "reverse", upstream = null, config = null;
+        String from = null, out = "line.yaml", mode = "reverse", upstream = null, config = null, direction = null;
         for (int i = 0; i < args.size(); i++) {
             String a = args.get(i).replaceFirst("^--?", "--");
             String v = i + 1 < args.size() ? args.get(i + 1) : null;
@@ -324,6 +340,7 @@ public final class Cli {
                 case "--out" -> { out = v; i++; }
                 case "--mode" -> { mode = v; i++; }
                 case "--upstream" -> { upstream = v; i++; }
+                case "--direction" -> { direction = v; i++; }
                 case "--config" -> { config = v; i++; }
                 default -> { if (config == null) config = args.get(i); }
             }
@@ -331,7 +348,7 @@ public final class Cli {
         switch (cmd) {
             case "init" -> {
                 try {
-                    InitResult r = init(from, out, mode, upstream, force);
+                    InitResult r = init(from, out, mode, upstream, force, direction);
                     print(json, r.json(), "wrote " + r.written() + "\nnext:\n  " + String.join("\n  ", r.next()) + "\n");
                     return 0;
                 } catch (Exception e) {

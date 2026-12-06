@@ -50,6 +50,9 @@ public final class Line {
         List<Modules.Middleware> chain = new ArrayList<>();
         Modules.Setup setup = new Modules.Setup(config, options, floor);
         for (String name : Modules.ORDER) {
+            if (modules.containsKey(name) || (name.equals("rateLimit") && floor != null && !floor.limits().isEmpty())) setup.inForce().add(name);
+        }
+        for (String name : Modules.ORDER) {
             boolean floorLimits = name.equals("rateLimit") && floor != null && !floor.limits().isEmpty();
             if (!modules.containsKey(name) && !floorLimits) continue;
             Object block = modules.containsKey(name) ? modules.get(name) : null;

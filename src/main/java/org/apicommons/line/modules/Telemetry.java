@@ -25,6 +25,9 @@ import org.apicommons.line.Modules;
 
 /** telemetry: OpenTelemetry traces, logs and metrics over OTLP/HTTP JSON, with W3C Trace Context. */
 public final class Telemetry implements Modules.Factory {
+    /** Names this process for as long as it runs (service.instance.id). */
+    static final String INSTANCE_ID = java.util.HexFormat.of().formatHex(new java.security.SecureRandom().generateSeed(16));
+
     private static final Pattern TRACEPARENT = Pattern.compile("00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})");
     private static final double[] BOUNDS = {0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10};
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -52,7 +55,10 @@ public final class Telemetry implements Modules.Factory {
         }
         List<String> endpoints = new ArrayList<>(List.of(base.replaceAll("/$", "")));
         Object name = setup.config().get("name");
-        List<Object> attrs = new ArrayList<>(List.of(str("service.name", name == null ? "line" : String.valueOf(name))));
+        List<Object> attrs = new ArrayList<>(List.of(str("service.name", name == null ? "line" : String.valueOf(name)),
+                str("service.instance.id", INSTANCE_ID), str("line.mode", String.valueOf(setup.config().get("mode")))));
+        if (setup.config().get("upstream") != null) attrs.add(str("line.upstream", String.valueOf(setup.config().get("upstream"))));
+        attrs.add(str("line.modules", String.join(",", setup.inForce())));
         if (setup.boundary() != null) {
             for (String u : setup.boundary().extraOtlp()) endpoints.add(u.replaceAll("/$", ""));
             attrs.add(str("line.boundary.id", setup.boundary().id()));

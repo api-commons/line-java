@@ -48,11 +48,12 @@ public final class Modules {
     }
 
     /** metrics: OTLP metric objects other modules (meter) contribute to telemetry's metrics export. */
+    /** inForce: every module this build runs, in order, declared or applied by the boundary. */
     public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary, Map<String, Endpoint> endpoints,
-                        List<java.util.function.Supplier<List<Map<String, Object>>>> metrics) {
+                        List<java.util.function.Supplier<List<Map<String, Object>>>> metrics, List<String> inForce) {
         public Setup(Map<String, Object> config, Options options) { this(config, options, null); }
         public Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) {
-            this(config, options, boundary, new java.util.concurrent.ConcurrentHashMap<>(), new java.util.concurrent.CopyOnWriteArrayList<>());
+            this(config, options, boundary, new java.util.concurrent.ConcurrentHashMap<>(), new java.util.concurrent.CopyOnWriteArrayList<>(), new java.util.ArrayList<>());
         }
     }
 
