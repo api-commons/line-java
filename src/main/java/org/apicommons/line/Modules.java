@@ -47,9 +47,13 @@ public final class Modules {
         void handle(Exchange ex) throws Exception;
     }
 
-    public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary, Map<String, Endpoint> endpoints) {
-        public Setup(Map<String, Object> config, Options options) { this(config, options, null, new java.util.concurrent.ConcurrentHashMap<>()); }
-        public Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) { this(config, options, boundary, new java.util.concurrent.ConcurrentHashMap<>()); }
+    /** metrics: OTLP metric objects other modules (meter) contribute to telemetry's metrics export. */
+    public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary, Map<String, Endpoint> endpoints,
+                        List<java.util.function.Supplier<List<Map<String, Object>>>> metrics) {
+        public Setup(Map<String, Object> config, Options options) { this(config, options, null); }
+        public Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) {
+            this(config, options, boundary, new java.util.concurrent.ConcurrentHashMap<>(), new java.util.concurrent.CopyOnWriteArrayList<>());
+        }
     }
 
     /** Settings of the core proxy that modules may change. */

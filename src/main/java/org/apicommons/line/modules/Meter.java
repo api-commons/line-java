@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import org.apicommons.line.Boundary;
 import org.apicommons.line.Config;
 import org.apicommons.line.ConfigError;
 import org.apicommons.line.Exchange;
@@ -24,12 +25,14 @@ import org.apicommons.line.Modules;
 /** meter: the economics of the traffic, by operation and consumer (MODULES.md#meter). */
 public final class Meter implements Modules.Factory {
     private static final int MAX_JSON = 4 << 20;
+    private static final java.util.regex.Pattern MODEL = java.util.regex.Pattern.compile("\"model\"\\s*:\\s*\"([^\"]+)\"");
 
     private record Price(String operation, String host, String method, double call, double megabyte, double inputTokens, double outputTokens) {}
 
     /** Totals for one operation and consumer, or for the line. */
     private static final class Counts {
         final String operation, consumer;
+        String model;
         long calls, errors, bytesIn, bytesOut, inputTokens, outputTokens;
         double cost;
 
@@ -44,6 +47,7 @@ public final class Meter implements Modules.Factory {
             Map<String, Object> m = new LinkedHashMap<>();
             if (operation != null) m.put("operation", operation);
             if (consumer != null) m.put("consumer", consumer);
+            if (model != null && !model.isEmpty()) m.put("model", model);
             m.put("calls", calls); m.put("errors", errors); m.put("bytesIn", bytesIn); m.put("bytesOut", bytesOut);
             m.put("inputTokens", inputTokens); m.put("outputTokens", outputTokens); m.put("cost", round(cost));
             return m;
@@ -51,6 +55,53 @@ public final class Meter implements Modules.Factory {
     }
 
     static double round(double x) { return Math.round(x * 1e6) / 1e6; }
+
+    /** A plan's per-unit prices, from an API Commons Plans document. */
+    private record Plan(String slug, double input, double output, double perCall) {}
+
+    static String slugOf(String s) {
+        return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+    }
+
+    private static double dnum(Object v, double dflt) {
+        if (v == null) return dflt;
+        try { return Double.parseDouble(String.valueOf(v)); } catch (NumberFormatException e) { return dflt; }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Object[] loadPlans(String url, String fixed) throws Exception {
+        Object parsed = Config.parse(Modules.readSource(url));
+        if (!(parsed instanceof Map<?, ?> doc) || !(doc.get("plans") instanceof List<?> list) || list.isEmpty()) throw new Exception("no plans");
+        List<Plan> plans = new ArrayList<>();
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> p)) continue;
+            if (fixed != null && !fixed.equals(String.valueOf(p.get("id"))) && !fixed.equals(String.valueOf(p.get("name")))) continue;
+            double in = 0, out = 0, call = 0;
+            if (p.get("entries") instanceof List<?> es) for (Object eo : es) {
+                if (!(eo instanceof Map<?, ?> e)) continue;
+                if (e.get("type") != null && !"metered".equals(String.valueOf(e.get("type")))) continue;
+                double per = dnum(e.get("price"), 0) / dnum(e.get("unit"), 1);
+                String metric = String.valueOf(e.get("metric")).toLowerCase(Locale.ROOT), name = String.valueOf(e.get("name"));
+                if (metric.equals("tokens") && name.equals("input")) in = per;
+                else if (metric.equals("tokens") && name.equals("output")) out = per;
+                else if (metric.equals("requests") || metric.equals("calls")) call = per;
+            }
+            plans.add(new Plan(slugOf(p.get("name") == null ? "" : String.valueOf(p.get("name"))), in, out, call));
+        }
+        if (plans.isEmpty()) throw new Exception("no plan " + fixed);
+        Object mod = doc.get("modified");
+        String modified = mod == null ? "" : mod instanceof java.util.Date d ? d.toInstant().toString().substring(0, 10) : String.valueOf(mod);
+        return new Object[] {plans, modified};
+    }
+
+    private static Plan planFor(List<Plan> plans, boolean fixed, String model) {
+        if (fixed) return plans.get(0);
+        String m = slugOf(model == null ? "" : model);
+        Plan best = null;
+        for (Plan p : plans)
+            if (!p.slug().isEmpty() && (m.equals(p.slug()) || m.startsWith(p.slug() + "-")) && (best == null || p.slug().length() > best.slug().length())) best = p;
+        return best;
+    }
 
     private static double num(Object v, String where) throws ConfigError {
         if (v == null) return 0;
@@ -60,7 +111,7 @@ public final class Meter implements Modules.Factory {
 
     @Override
     public Modules.Middleware build(Map<String, Object> block, Modules.Setup setup) throws Exception {
-        Map<String, Object> c = block == null ? Map.of() : Modules.strict(block, Set.of("currency", "expose", "prices"), "modules.meter");
+        Map<String, Object> c = block == null ? Map.of() : Modules.strict(block, Set.of("currency", "expose", "prices", "plans", "budget"), "modules.meter");
         String currency = c.get("currency") == null ? "USD" : String.valueOf(c.get("currency"));
         if (!currency.matches("[A-Z]{3}")) throw new ConfigError("modules.meter: currency: " + currency + " is not a three-letter currency code");
         List<Price> prices = new ArrayList<>();
@@ -75,10 +126,71 @@ public final class Meter implements Modules.Factory {
         }
         Object expose = c.get("expose");
         if (expose != null && !String.valueOf(expose).startsWith("/")) throw new ConfigError("modules.meter: expose: must be a path starting with /");
+        List<Plan> plans = null;
+        Map<String, Object> pricing = null;
+        String fixedPlan = null;
+        if (c.get("plans") != null) {
+            Map<String, Object> pr = Modules.strict(c.get("plans"), Set.of("url", "plan"), "modules.meter.plans");
+            String url = str(pr.get("url"));
+            fixedPlan = str(pr.get("plan"));
+            try {
+                Object[] lp = loadPlans(url, fixedPlan);
+                @SuppressWarnings("unchecked") List<Plan> got = (List<Plan>) lp[0];
+                plans = got;
+                pricing = new LinkedHashMap<>();
+                pricing.put("source", url);
+                pricing.put("modified", lp[1]);
+            } catch (Exception e) {
+                throw new ConfigError("modules.meter: plans: " + url + ": " + e.getMessage());
+            }
+        }
+        List<Boundary.Budget> budgets = new ArrayList<>();
+        if (c.get("budget") != null) budgets.add(Boundary.parseBudget("default", c.get("budget"), "modules.meter.budget"));
+        if (setup.boundary() != null && setup.boundary().budgets() != null) budgets.addAll(setup.boundary().budgets());
+        Map<String, double[]> spent = new HashMap<>(); // budget name + key -> {window start ms, cost}
+        final List<Plan> fPlans = plans;
+        final Map<String, Object> fPricing = pricing;
+        final boolean fixed = fixedPlan != null;
         String direction = "forward".equals(setup.config().get("mode")) ? "consumed" : "produced";
         String name = setup.config().get("name") == null ? "line" : String.valueOf(setup.config().get("name"));
         String since = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         Map<List<String>, Counts> usage = new HashMap<>();
+        long started = System.currentTimeMillis();
+        setup.metrics().add(() -> {
+            String now = System.currentTimeMillis() * 1_000_000L + "", t0 = started * 1_000_000L + "";
+            Map<String, List<Object>> series = new LinkedHashMap<>();
+            List<String> names = List.of("line.meter.calls", "line.meter.errors", "line.meter.bytes", "line.meter.tokens", "line.meter.cost");
+            for (String n : names) series.put(n, new ArrayList<>());
+            synchronized (usage) {
+                for (Counts u : usage.values()) {
+                    List<Object> base = new ArrayList<>(List.of(sv("line.meter.operation", u.operation), sv("line.meter.consumer", u.consumer),
+                            sv("line.meter.direction", direction), sv("line.meter.currency", currency)));
+                    if (u.model != null && !u.model.isEmpty()) base.add(sv("line.meter.model", u.model));
+                    series.get("line.meter.calls").add(point(base, null, u.calls, t0, now));
+                    series.get("line.meter.errors").add(point(base, null, u.errors, t0, now));
+                    series.get("line.meter.bytes").add(point(base, sv("line.meter.flow", "in"), u.bytesIn, t0, now));
+                    series.get("line.meter.bytes").add(point(base, sv("line.meter.flow", "out"), u.bytesOut, t0, now));
+                    series.get("line.meter.tokens").add(point(base, sv("line.meter.flow", "input"), u.inputTokens, t0, now));
+                    series.get("line.meter.tokens").add(point(base, sv("line.meter.flow", "output"), u.outputTokens, t0, now));
+                    series.get("line.meter.cost").add(point(base, null, round(u.cost), t0, now));
+                }
+            }
+            Map<String, String> units = Map.of("line.meter.calls", "{call}", "line.meter.errors", "{call}", "line.meter.bytes", "By", "line.meter.tokens", "{token}", "line.meter.cost", currency);
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (String n : names) {
+                if (series.get(n).isEmpty()) continue;
+                Map<String, Object> sum = new LinkedHashMap<>();
+                sum.put("aggregationTemporality", 2);
+                sum.put("isMonotonic", true);
+                sum.put("dataPoints", series.get(n));
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", n);
+                m.put("unit", units.get(n));
+                m.put("sum", sum);
+                out.add(m);
+            }
+            return out;
+        });
 
         if (expose != null) {
             setup.endpoints().put(String.valueOf(expose), ex -> {
@@ -89,6 +201,7 @@ public final class Meter implements Modules.Factory {
                     for (Counts u : usage.values()) {
                         total.add(u);
                         Counts copy = new Counts(u.operation, u.consumer);
+                        copy.model = u.model;
                         copy.add(u);
                         ops.add(copy);
                     }
@@ -104,11 +217,32 @@ public final class Meter implements Modules.Factory {
                 List<Object> list = new ArrayList<>();
                 for (Counts o : ops) list.add(o.json());
                 doc.put("operations", list);
+                if (fPricing != null) doc.put("pricing", fPricing);
                 ex.respond(200, List.of(new Http.Header("Content-Type", "application/json")), Json.write(doc).getBytes(StandardCharsets.UTF_8));
             });
         }
 
         return (ex, next) -> {
+            Object whoState = ex.state.get("consumer");
+            String who = whoState == null ? "" : String.valueOf(whoState);
+            java.util.function.Function<Boundary.Budget, String> bkey = b -> b.key().equals("consumer")
+                    ? b.name() + "|" + (who.isEmpty() ? "ip:" + ex.clientIp : who) : b.name();
+            if (!budgets.isEmpty()) {
+                long nowMs = System.currentTimeMillis();
+                long retry = 0;
+                synchronized (usage) {
+                    for (Boundary.Budget b : budgets) {
+                        double[] sp = spent.get(bkey.apply(b));
+                        if (sp != null && nowMs - sp[0] < b.windowMs() && sp[1] >= b.limit() - 1e-9)
+                            retry = Math.max(retry, (long) Math.ceil((sp[0] + b.windowMs() - nowMs) / 1000.0));
+                    }
+                }
+                if (retry > 0) {
+                    ex.addResponseHeader("Retry-After", String.valueOf(retry));
+                    ex.problem(429, "Budget Exhausted", "the spend budget for this window is used up");
+                    return;
+                }
+            }
             Recorder rec = new Recorder();
             rec.onEnd = () -> {
                 String host = host(ex);
@@ -116,8 +250,7 @@ public final class Meter implements Modules.Factory {
                 String op = opState instanceof String s && !s.isEmpty() ? s
                         : direction.equals("consumed") ? ex.method + " " + host
                         : ex.method + " /" + ex.path().replaceFirst("^/", "").split("/", 2)[0];
-                Object who = ex.state.get("consumer");
-                String consumer = who == null ? "anonymous" : String.valueOf(who);
+                String consumer = who.isEmpty() ? "anonymous" : who;
                 Counts n = new Counts(op, consumer);
                 n.calls = 1;
                 try { n.bytesIn = ex.requestBytes(); } catch (Exception ignored) { }
@@ -125,18 +258,39 @@ public final class Meter implements Modules.Factory {
                 long[] t = rec.tokens();
                 n.inputTokens = t[0];
                 n.outputTokens = t[1];
+                String model = rec.model == null ? "" : rec.model;
+                n.model = model;
                 int status = rec.status != 0 ? rec.status : ex.status;
                 if (status >= 400) n.errors = 1;
-                else for (Price p : prices) {
-                    if ((p.operation() == null || p.operation().equals(op)) && (p.host() == null || p.host().equalsIgnoreCase(host))
-                            && (p.method() == null || p.method().equalsIgnoreCase(ex.method))) {
-                        n.cost = p.call() + p.megabyte() * (n.bytesIn + n.bytesOut) / 1e6
-                                + p.inputTokens() * n.inputTokens / 1e6 + p.outputTokens() * n.outputTokens / 1e6;
-                        break;
+                else {
+                    boolean priced = false;
+                    for (Price p : prices) {
+                        if ((p.operation() == null || p.operation().equals(op)) && (p.host() == null || p.host().equalsIgnoreCase(host))
+                                && (p.method() == null || p.method().equalsIgnoreCase(ex.method))) {
+                            n.cost = p.call() + p.megabyte() * (n.bytesIn + n.bytesOut) / 1e6
+                                    + p.inputTokens() * n.inputTokens / 1e6 + p.outputTokens() * n.outputTokens / 1e6;
+                            priced = true;
+                            break;
+                        }
+                    }
+                    if (!priced && fPlans != null) {
+                        Plan pl = planFor(fPlans, fixed, model);
+                        if (pl != null) n.cost = pl.perCall() + pl.input() * n.inputTokens + pl.output() * n.outputTokens;
                     }
                 }
+                long nowMs = System.currentTimeMillis();
                 synchronized (usage) {
-                    usage.computeIfAbsent(List.of(op, consumer), k -> new Counts(op, consumer)).add(n);
+                    usage.computeIfAbsent(List.of(op, consumer, model), k -> {
+                        Counts u = new Counts(op, consumer);
+                        u.model = model;
+                        return u;
+                    }).add(n);
+                    for (Boundary.Budget b : budgets) {
+                        String k = bkey.apply(b);
+                        double[] sp = spent.get(k);
+                        if (sp == null || nowMs - sp[0] >= b.windowMs()) spent.put(k, sp = new double[] {nowMs, 0});
+                        sp[1] += n.cost;
+                    }
                 }
             };
             ex.tap = rec;
@@ -150,6 +304,20 @@ public final class Meter implements Modules.Factory {
     }
 
     private static String str(Object o) { return o == null ? null : String.valueOf(o); }
+
+    private static Map<String, Object> sv(String k, String v) { return Map.of("key", k, "value", Map.of("stringValue", v)); }
+
+    private static Map<String, Object> point(List<Object> base, Map<String, Object> extra, Object v, String t0, String now) {
+        List<Object> attrs = new ArrayList<>(base);
+        if (extra != null) attrs.add(extra);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("attributes", attrs);
+        p.put("startTimeUnixNano", t0);
+        p.put("timeUnixNano", now);
+        if (v instanceof Double d) p.put("asDouble", d);
+        else p.put("asInt", String.valueOf(v));
+        return p;
+    }
 
     private static String host(Exchange ex) {
         try {
@@ -170,7 +338,7 @@ public final class Meter implements Modules.Factory {
         String kind = "";
         final ByteArrayOutputStream body = new ByteArrayOutputStream();
         final ByteArrayOutputStream line = new ByteArrayOutputStream();
-        String lastUsage;
+        String lastUsage, model;
         Runnable onEnd;
         private boolean ended;
 
@@ -204,6 +372,10 @@ public final class Meter implements Modules.Factory {
                     }
                     String l = line.toString(StandardCharsets.UTF_8).trim();
                     line.reset();
+                    if (model == null && l.startsWith("data:")) {
+                        java.util.regex.Matcher mm = MODEL.matcher(l);
+                        if (mm.find()) model = mm.group(1);
+                    }
                     if (l.startsWith("data:") && l.contains("\"usage\"")) lastUsage = l.substring(5).trim();
                 }
             }
@@ -214,7 +386,9 @@ public final class Meter implements Modules.Factory {
             String raw = kind.equals("json") ? body.toString(StandardCharsets.UTF_8) : kind.equals("stream") ? lastUsage : null;
             if (raw == null || raw.isEmpty()) return new long[] {0, 0};
             try {
-                if (Config.parse(raw) instanceof Map<?, ?> doc && doc.get("usage") instanceof Map<?, ?> u)
+                Object parsed = Config.parse(raw);
+                if (parsed instanceof Map<?, ?> d && d.get("model") instanceof String m && !m.isEmpty()) model = m;
+                if (parsed instanceof Map<?, ?> doc && doc.get("usage") instanceof Map<?, ?> u)
                     return new long[] {n(u.get("prompt_tokens")) + n(u.get("input_tokens")), n(u.get("completion_tokens")) + n(u.get("output_tokens"))};
             } catch (RuntimeException ignored) { }
             return new long[] {0, 0};

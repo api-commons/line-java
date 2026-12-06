@@ -72,7 +72,7 @@ public final class Telemetry implements Modules.Factory {
             for (String endpoint : endpoints) {
                 if (signals.contains("traces")) post(endpoint + "/v1/traces", traces(batch, resource));
                 if (signals.contains("logs")) post(endpoint + "/v1/logs", logs(batch, resource));
-                if (signals.contains("metrics")) post(endpoint + "/v1/metrics", metrics(batch, resource));
+                if (signals.contains("metrics")) post(endpoint + "/v1/metrics", metrics(batch, resource, setup));
             }
         };
         timer.scheduleAtFixedRate(flush, 1, 1, TimeUnit.SECONDS);
@@ -170,7 +170,7 @@ public final class Telemetry implements Modules.Factory {
         return Map.of("resourceLogs", List.of(Map.of("resource", resource, "scopeLogs", List.of(Map.of("scope", SCOPE, "logRecords", records)))));
     }
 
-    private static Map<String, Object> metrics(List<Rec> batch, Map<String, Object> resource) {
+    private static Map<String, Object> metrics(List<Rec> batch, Map<String, Object> resource, Modules.Setup setup) {
         Map<String, long[]> counts = new LinkedHashMap<>();
         Map<String, double[]> sums = new LinkedHashMap<>();
         Map<String, Rec> sample = new LinkedHashMap<>();
@@ -206,6 +206,9 @@ public final class Telemetry implements Modules.Factory {
         }
         Map<String, Object> metric = Map.of("name", "http.server.request.duration", "unit", "s",
                 "histogram", Map.of("aggregationTemporality", 1, "dataPoints", points));
-        return Map.of("resourceMetrics", List.of(Map.of("resource", resource, "scopeMetrics", List.of(Map.of("scope", SCOPE, "metrics", List.of(metric))))));
+        List<Object> metrics = new ArrayList<>();
+        metrics.add(metric);
+        for (var more : setup.metrics()) metrics.addAll(more.get());
+        return Map.of("resourceMetrics", List.of(Map.of("resource", resource, "scopeMetrics", List.of(Map.of("scope", SCOPE, "metrics", metrics)))));
     }
 }

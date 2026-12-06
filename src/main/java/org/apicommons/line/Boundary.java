@@ -25,12 +25,26 @@ public final class Boundary {
     public record Limit(String name, int limit, long windowMs, String key) {}
 
     /** What the boundary chain contributes to a line's modules. */
-    public record Floor(String id, String version, List<Limit> limits, List<String> extraOtlp) {}
+    public record Floor(String id, String version, List<Limit> limits, List<String> extraOtlp, List<Budget> budgets) {}
+
+    /** A spend cap per fixed window, global or per consumer. */
+    public record Budget(String name, double limit, long windowMs, String key) {}
+
+    /** A budget block (line.schema.json#/$defs/budget). */
+    public static Budget parseBudget(String name, Object block, String where) throws ConfigError {
+        Map<String, Object> b = Modules.strict(block, Set.of("limit", "window", "key"), where);
+        long w = Modules.duration(b.get("window"), where + ".window");
+        if (!(b.get("limit") instanceof Number n) || n.doubleValue() <= 0 || w == 0)
+            throw new ConfigError(where + ": a positive limit and a window are required");
+        String key = String.valueOf(b.getOrDefault("key", "global"));
+        if (!key.equals("global") && !key.equals("consumer")) throw new ConfigError(where + ".key: " + key + " must be global or consumer");
+        return new Budget(name, n.doubleValue(), w, key);
+    }
 
     private record Link(Map<String, Object> doc, String raw) {}
 
     private static final Set<String> DOC_KEYS = Set.of("boundary", "id", "version", "owner", "refresh", "parents", "floor");
-    private static final Set<String> FLOOR_KEYS = Set.of("require", "timeouts", "rateLimit", "cors", "telemetry");
+    private static final Set<String> FLOOR_KEYS = Set.of("require", "timeouts", "rateLimit", "cors", "telemetry", "budget");
 
     @SuppressWarnings("unchecked")
     static Map<String, Object> modulesOf(Map<String, Object> config) {
@@ -145,6 +159,7 @@ public final class Boundary {
         Map<String, Object> root = chain.get(0).doc;
         List<Limit> limits = new ArrayList<>();
         List<String> extra = new ArrayList<>();
+        List<Budget> budgets = new ArrayList<>();
         for (int i = 0; i < chain.size(); i++) {
             Map<String, Object> doc = chain.get(i).doc;
             String id = String.valueOf(doc.get("id"));
@@ -167,6 +182,11 @@ public final class Boundary {
                 long w = Modules.duration(rl.get("window"), "boundary " + id + " rateLimit.window");
                 if (!(rl.get("limit") instanceof Integer n) || n < 1 || w == 0) throw new ConfigError("boundary " + id + ": rateLimit: limit and window are required");
                 limits.add(new Limit(i == 0 ? "boundary" : "boundary-" + (i + 1), n, w, String.valueOf(rl.getOrDefault("key", "ip"))));
+            }
+            if (f.get("budget") != null) {
+                Budget b = parseBudget(i == 0 ? "boundary" : "boundary-" + (i + 1), f.get("budget"), "boundary " + id + ": budget");
+                if (!own.containsKey("meter")) throw new ConfigError("boundary " + id + " sets a budget, which needs modules.meter to count spend; declare meter");
+                budgets.add(b);
             }
             if (f.get("cors") != null) {
                 Map<String, Object> fc = copy(f.get("cors"));
@@ -203,7 +223,7 @@ public final class Boundary {
                 } else mods.put("telemetry", ft);
             }
         }
-        Floor floor = new Floor(String.valueOf(root.get("id")), String.valueOf(root.get("version")), limits, extra);
+        Floor floor = new Floor(String.valueOf(root.get("id")), String.valueOf(root.get("version")), limits, extra, budgets);
         return Line.build(config, mods, floor);
     }
 

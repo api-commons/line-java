@@ -295,6 +295,12 @@ public final class Cli {
             w.accept("    #     call: 0.01");
             w.accept("    #   - call: 0.001");
         }
+        w.accept("    # Or price AI calls from the provider's published plans, matched by model (APIs.io");
+        w.accept("    # publishes them for each provider, with the page and date every price was read from):");
+        w.accept("    # plans:");
+        w.accept("    #   url: https://raw.githubusercontent.com/api-evangelist/openai/main/plans/openai-plans-pricing.yml");
+        w.accept("    # Cap spend per window; once it is used up, requests get 429 until the window ends:");
+        w.accept("    # budget: { limit: 50, window: 24h }");
     }
 
     private static InitResult finish(Path out, String text, List<String> modules, List<String> next) throws IOException {
