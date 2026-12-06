@@ -112,8 +112,17 @@ public final class Boundary {
     }
 
     /** The detached ES256 signature at url.sig, checked against the pinned JWK. */
-    @SuppressWarnings("unchecked")
     private static void verify(String url, String keyUrl, String raw) throws ConfigError {
+        verifySigned("boundary " + url, url, keyUrl, raw);
+    }
+
+    /** Checks a document fetched from url against the detached ES256 signature at url.sig, made by the JWK at keyUrl. */
+    public static void verifySigned(String url, String keyUrl, String raw) throws ConfigError {
+        verifySigned(url, url, keyUrl, raw);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void verifySigned(String what, String url, String keyUrl, String raw) throws ConfigError {
         try {
             Map<String, Object> jwk = (Map<String, Object>) Config.parse(Modules.readSource(keyUrl));
             if (!"EC".equals(jwk.get("kty")) || !"P-256".equals(jwk.get("crv"))) throw new ConfigError("key: not an EC P-256 JWK");
@@ -135,9 +144,9 @@ public final class Boundary {
             v.update(raw.getBytes(StandardCharsets.UTF_8));
             if (!v.verify(sig)) throw new ConfigError("signature: does not verify with the pinned key");
         } catch (ConfigError e) {
-            throw new ConfigError("boundary " + url + ": " + e.getMessage());
+            throw new ConfigError(what + ": " + e.getMessage());
         } catch (Exception e) {
-            throw new ConfigError("boundary " + url + ": " + e);
+            throw new ConfigError(what + ": " + e);
         }
     }
 

@@ -22,8 +22,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import org.apicommons.line.Boundary;
 import org.apicommons.line.Config;
 import org.apicommons.line.ConfigError;
 import org.apicommons.line.Exchange;
@@ -34,7 +36,8 @@ public final class Auth implements Modules.Factory {
     private static final long LEEWAY = 60;
 
     /** One method's answer: the consumer it accepts, or why not. */
-    private record Verdict(String consumer, boolean insufficientScope) {
+    private record Verdict(String consumer, String plan, boolean insufficientScope) {
+        Verdict(String consumer, boolean insufficientScope) { this(consumer, null, insufficientScope); }
         static final Verdict NO = new Verdict(null, false);
     }
 
@@ -45,8 +48,8 @@ public final class Auth implements Modules.Factory {
         List<Function<Exchange, Verdict>> methods = new ArrayList<>();
         String challenge = "";
         if (block.containsKey("apiKey")) {
-            Map<String, Object> c = Modules.strict(block.get("apiKey"), Set.of("in", "name", "keys"), "modules.auth.apiKey");
-            methods.add(apiKey(c));
+            Map<String, Object> c = Modules.strict(block.get("apiKey"), Set.of("in", "name", "keys", "key", "refresh"), "modules.auth.apiKey");
+            methods.add(apiKey(c, setup));
             challenge = "ApiKey in=\"" + c.get("in") + "\", name=\"" + c.get("name") + "\"";
         }
         List<String> scopes = new ArrayList<>();
@@ -64,6 +67,7 @@ public final class Auth implements Modules.Factory {
                 Verdict v = m.apply(ex);
                 if (v.consumer() != null) {
                     ex.state.put("consumer", v.consumer());
+                    if (v.plan() != null && !v.plan().isEmpty()) ex.state.put("plan", v.plan());
                     next.run();
                     return;
                 }
@@ -79,14 +83,14 @@ public final class Auth implements Modules.Factory {
         };
     }
 
+    /** Reads and checks a keys document; one with a pinned key must carry a valid detached signature. */
     @SuppressWarnings("unchecked")
-    private static Function<Exchange, Verdict> apiKey(Map<String, Object> c) throws ConfigError {
-        String in = String.valueOf(c.get("in")), name = (String) c.get("name"), source = (String) c.get("keys");
-        if (!(in.equals("header") || in.equals("query")) || name == null || source == null)
-            throw new ConfigError("modules.auth.apiKey: needs in (header or query), name and keys");
+    private static List<Map<String, Object>> loadKeys(String source, String keyUrl) throws ConfigError {
         List<Map<String, Object>> keys;
         try {
-            Object doc = Config.parse(Modules.readSource(source));
+            String raw = Modules.readSource(source);
+            if (keyUrl != null) Boundary.verifySigned(source, keyUrl, raw);
+            Object doc = Config.parse(raw);
             keys = doc instanceof Map<?, ?> d && d.get("keys") instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
         } catch (Exception e) {
             throw new ConfigError("modules.auth.apiKey.keys: " + e.getMessage());
@@ -96,15 +100,44 @@ public final class Auth implements Modules.Factory {
             if (k.get("consumer") == null || (k.get("key") == null) == (k.get("sha256") == null))
                 throw new ConfigError("modules.auth.apiKey.keys[" + i + "]: needs a consumer and exactly one of key or sha256");
         }
+        return keys;
+    }
+
+    private static Function<Exchange, Verdict> apiKey(Map<String, Object> c, Modules.Setup setup) throws ConfigError {
+        String in = String.valueOf(c.get("in")), name = (String) c.get("name"), source = (String) c.get("keys");
+        if (!(in.equals("header") || in.equals("query")) || name == null || source == null)
+            throw new ConfigError("modules.auth.apiKey: needs in (header or query), name and keys");
+        String keyUrl = c.get("key") == null ? null : String.valueOf(c.get("key"));
+        long every = c.get("refresh") == null ? 60_000 : Modules.duration(c.get("refresh"), "modules.auth.apiKey.refresh");
+        if (every <= 0) throw new ConfigError("modules.auth.apiKey.refresh: a duration like 60s");
+        AtomicReference<List<Map<String, Object>>> list = new AtomicReference<>(loadKeys(source, keyUrl));
+        if (source.startsWith("http://") || source.startsWith("https://")) {
+            Thread refresher = Thread.ofVirtual().name("line-auth-keys").start(() -> {
+                while (true) {
+                    try {
+                        Thread.sleep(every);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    try {
+                        list.set(loadKeys(source, keyUrl));
+                    } catch (Exception e) {
+                        if (Thread.currentThread().isInterrupted()) return;
+                        System.err.println("line: auth: keeping the last good consumer list: " + e.getMessage());
+                    }
+                }
+            });
+            setup.options().onStop.add(refresher::interrupt);
+        }
         return ex -> {
             String presented = in.equals("header") ? ex.header(name) : queryParam(ex.query(), name);
             if (presented == null || presented.isEmpty()) return Verdict.NO;
             String digest = Modules.sha256Hex(presented);
-            for (Map<String, Object> k : keys) {
+            for (Map<String, Object> k : list.get()) {
                 boolean hit = k.get("key") != null
                         ? MessageDigest.isEqual(String.valueOf(k.get("key")).getBytes(StandardCharsets.UTF_8), presented.getBytes(StandardCharsets.UTF_8))
                         : MessageDigest.isEqual(String.valueOf(k.get("sha256")).toLowerCase().getBytes(StandardCharsets.UTF_8), digest.getBytes(StandardCharsets.UTF_8));
-                if (hit) return new Verdict(String.valueOf(k.get("consumer")), false);
+                if (hit) return new Verdict(String.valueOf(k.get("consumer")), k.get("plan") == null ? null : String.valueOf(k.get("plan")), false);
             }
             return Verdict.NO;
         };

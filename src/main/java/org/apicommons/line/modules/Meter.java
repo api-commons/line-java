@@ -27,12 +27,12 @@ public final class Meter implements Modules.Factory {
     private static final int MAX_JSON = 4 << 20;
     private static final java.util.regex.Pattern MODEL = java.util.regex.Pattern.compile("\"model\"\\s*:\\s*\"([^\"]+)\"");
 
-    private record Price(String operation, String host, String method, double call, double megabyte, double inputTokens, double outputTokens) {}
+    private record Price(String operation, String host, String method, String plan, double call, double megabyte, double inputTokens, double outputTokens) {}
 
     /** Totals for one operation and consumer, or for the line. */
     private static final class Counts {
         final String operation, consumer;
-        String model;
+        String model, plan;
         long calls, errors, bytesIn, bytesOut, inputTokens, outputTokens;
         double cost;
 
@@ -48,6 +48,7 @@ public final class Meter implements Modules.Factory {
             if (operation != null) m.put("operation", operation);
             if (consumer != null) m.put("consumer", consumer);
             if (model != null && !model.isEmpty()) m.put("model", model);
+            if (plan != null && !plan.isEmpty()) m.put("plan", plan);
             m.put("calls", calls); m.put("errors", errors); m.put("bytesIn", bytesIn); m.put("bytesOut", bytesOut);
             m.put("inputTokens", inputTokens); m.put("outputTokens", outputTokens); m.put("cost", round(cost));
             return m;
@@ -119,8 +120,8 @@ public final class Meter implements Modules.Factory {
             if (!(c.get("prices") instanceof List<?> list)) throw new ConfigError("modules.meter: prices: must be a list");
             for (int i = 0; i < list.size(); i++) {
                 String w = "modules.meter: prices[" + i + "]";
-                Map<String, Object> p = Modules.strict(list.get(i), Set.of("operation", "host", "method", "call", "megabyte", "inputTokens", "outputTokens"), w);
-                prices.add(new Price(str(p.get("operation")), str(p.get("host")), str(p.get("method")),
+                Map<String, Object> p = Modules.strict(list.get(i), Set.of("operation", "host", "method", "plan", "call", "megabyte", "inputTokens", "outputTokens"), w);
+                prices.add(new Price(str(p.get("operation")), str(p.get("host")), str(p.get("method")), str(p.get("plan")),
                         num(p.get("call"), w), num(p.get("megabyte"), w), num(p.get("inputTokens"), w), num(p.get("outputTokens"), w)));
             }
         }
@@ -168,6 +169,7 @@ public final class Meter implements Modules.Factory {
                     List<Object> base = new ArrayList<>(List.of(sv("line.meter.operation", u.operation), sv("line.meter.consumer", u.consumer),
                             sv("line.meter.direction", direction), sv("line.meter.currency", currency)));
                     if (u.model != null && !u.model.isEmpty()) base.add(sv("line.meter.model", u.model));
+                    if (u.plan != null && !u.plan.isEmpty()) base.add(sv("line.meter.plan", u.plan));
                     series.get("line.meter.calls").add(point(base, null, u.calls, t0, now));
                     series.get("line.meter.errors").add(point(base, null, u.errors, t0, now));
                     series.get("line.meter.bytes").add(point(base, sv("line.meter.flow", "in"), u.bytesIn, t0, now));
@@ -204,6 +206,7 @@ public final class Meter implements Modules.Factory {
                         total.add(u);
                         Counts copy = new Counts(u.operation, u.consumer);
                         copy.model = u.model;
+                        copy.plan = u.plan;
                         copy.add(u);
                         ops.add(copy);
                     }
@@ -272,13 +275,14 @@ public final class Meter implements Modules.Factory {
                 n.outputTokens = t[1];
                 String model = rec.model == null ? "" : rec.model;
                 n.model = model;
+                String plan = ex.state.get("plan") instanceof String ps ? ps : "";
                 int status = rec.status != 0 ? rec.status : ex.status;
                 if (status >= 400) n.errors = 1;
                 else {
                     boolean priced = false;
                     for (Price p : prices) {
                         if ((p.operation() == null || p.operation().equals(op)) && (p.host() == null || p.host().equalsIgnoreCase(host))
-                                && (p.method() == null || p.method().equalsIgnoreCase(ex.method))) {
+                                && (p.method() == null || p.method().equalsIgnoreCase(ex.method)) && (p.plan() == null || p.plan().equals(plan))) {
                             n.cost = p.call() + p.megabyte() * (n.bytesIn + n.bytesOut) / 1e6
                                     + p.inputTokens() * n.inputTokens / 1e6 + p.outputTokens() * n.outputTokens / 1e6;
                             priced = true;
@@ -292,9 +296,10 @@ public final class Meter implements Modules.Factory {
                 }
                 long nowMs = System.currentTimeMillis();
                 synchronized (usage) {
-                    usage.computeIfAbsent(List.of(op, consumer, model), k -> {
+                    usage.computeIfAbsent(List.of(op, consumer, model, plan), k -> {
                         Counts u = new Counts(op, consumer);
                         u.model = model;
+                        u.plan = plan;
                         return u;
                     }).add(n);
                     for (Boundary.Budget b : budgets) {
