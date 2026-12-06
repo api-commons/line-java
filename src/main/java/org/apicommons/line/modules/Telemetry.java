@@ -62,7 +62,7 @@ public final class Telemetry implements Modules.Factory {
         List<Rec> pending = new ArrayList<>();
 
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "line-telemetry"); t.setDaemon(true); return t; });
-        timer.scheduleAtFixedRate(() -> {
+        Runnable flush = () -> {
             List<Rec> batch;
             synchronized (pending) {
                 if (pending.isEmpty()) return;
@@ -74,7 +74,12 @@ public final class Telemetry implements Modules.Factory {
                 if (signals.contains("logs")) post(endpoint + "/v1/logs", logs(batch, resource));
                 if (signals.contains("metrics")) post(endpoint + "/v1/metrics", metrics(batch, resource));
             }
-        }, 1, 1, TimeUnit.SECONDS);
+        };
+        timer.scheduleAtFixedRate(flush, 1, 1, TimeUnit.SECONDS);
+        // Replaced by a refresh: let in-flight requests finish, flush, stop.
+        setup.options().onStop.add(() -> {
+            timer.schedule(() -> { flush.run(); timer.shutdown(); }, 2, TimeUnit.SECONDS);
+        });
 
         double sampleRate = rate;
         return (ex, next) -> {

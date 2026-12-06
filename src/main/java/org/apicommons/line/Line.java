@@ -39,7 +39,10 @@ public final class Line {
         else Boundary.start(this, config);
     }
 
-    void swap(State s) { state.set(s); }
+    void swap(State s) {
+        State old = state.getAndSet(s);
+        if (old != null && old != s) old.options().stop();
+    }
 
     @SuppressWarnings("unchecked")
     static State build(Map<String, Object> config, Map<String, Object> modules, Boundary.Floor floor) throws Exception {
@@ -51,7 +54,13 @@ public final class Line {
             if (!modules.containsKey(name) && !floorLimits) continue;
             Object block = modules.containsKey(name) ? modules.get(name) : null;
             if (block != null && !(block instanceof Map)) throw new ConfigError("modules." + name + ": must be a mapping");
-            Modules.Middleware mw = Modules.factory(name).build((Map<String, Object>) block, setup);
+            Modules.Middleware mw;
+            try {
+                mw = Modules.factory(name).build((Map<String, Object>) block, setup);
+            } catch (Exception e) {
+                options.stop();
+                throw e;
+            }
             if (mw != null) chain.add(mw);
         }
         return new State(options, chain);

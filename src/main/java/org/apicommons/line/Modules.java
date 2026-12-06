@@ -51,6 +51,9 @@ public final class Modules {
         public long connectTimeoutMs, upstreamTimeoutMs, idleTimeoutMs;
         /** Picks a reverse-mode request's destination: [base URL, path], or null for the default. */
         public Function<String, String[]> target;
+        /** Cleanup run when a boundary refresh replaces this build; modules stop background work here. */
+        public final java.util.List<Runnable> onStop = new java.util.concurrent.CopyOnWriteArrayList<>();
+        public void stop() { onStop.forEach(Runnable::run); }
     }
 
     /** Modules this install provides, by name, mapped to the class that implements them. */
