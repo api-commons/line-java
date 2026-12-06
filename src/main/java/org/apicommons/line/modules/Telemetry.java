@@ -26,7 +26,7 @@ import org.apicommons.line.Modules;
 /** telemetry: OpenTelemetry traces, logs and metrics over OTLP/HTTP JSON, with W3C Trace Context. */
 public final class Telemetry implements Modules.Factory {
     /** Names this process for as long as it runs (service.instance.id). */
-    static final String INSTANCE_ID = java.util.HexFormat.of().formatHex(new java.security.SecureRandom().generateSeed(16));
+    static final String INSTANCE_ID = org.apicommons.line.Shared.INSTANCE_ID;
 
     private static final Pattern TRACEPARENT = Pattern.compile("00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})");
     private static final double[] BOUNDS = {0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10};

@@ -47,7 +47,12 @@ public final class RateLimit implements Modules.Factory {
                     default -> "ip:" + ex.clientIp;
                 };
                 long count, reset;
-                synchronized (c.windows) {
+                if (c.limit.shared() != null) {
+                    // counted across the boundary, in clock-aligned windows
+                    long start = org.apicommons.line.Shared.windowStart(now, c.limit.windowMs());
+                    count = Math.round(c.limit.shared().add("rateLimit/" + c.limit.name() + "/" + key, c.limit.windowMs(), start, 1));
+                    reset = start * 1000 + c.limit.windowMs() - now;
+                } else synchronized (c.windows) {
                     long[] win = c.windows.get(key);
                     if (win == null || now - win[0] >= c.limit.windowMs()) c.windows.put(key, win = new long[] {now, 0});
                     count = ++win[1];

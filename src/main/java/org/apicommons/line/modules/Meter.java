@@ -229,11 +229,21 @@ public final class Meter implements Modules.Factory {
             String who = whoState == null ? "" : String.valueOf(whoState);
             java.util.function.Function<Boundary.Budget, String> bkey = b -> b.key().equals("consumer")
                     ? b.name() + "|" + (who.isEmpty() ? "ip:" + ex.clientIp : who) : b.name();
+            java.util.function.Function<Boundary.Budget, String> sharedId = b -> b.key().equals("consumer")
+                    ? (who.isEmpty() ? "budget/" + b.name() + "/ip:" + ex.clientIp : "budget/" + b.name() + "/consumer:" + who)
+                    : "budget/" + b.name() + "/global";
             if (!budgets.isEmpty()) {
                 long nowMs = System.currentTimeMillis();
                 long retry = 0;
+                for (Boundary.Budget b : budgets) {
+                    if (b.shared() == null) continue;
+                    long start = org.apicommons.line.Shared.windowStart(nowMs, b.windowMs());
+                    if (b.shared().known(sharedId.apply(b), b.windowMs(), start) >= b.limit() - 1e-9)
+                        retry = Math.max(retry, (long) Math.ceil((start * 1000 + b.windowMs() - nowMs) / 1000.0));
+                }
                 synchronized (usage) {
                     for (Boundary.Budget b : budgets) {
+                        if (b.shared() != null) continue;
                         double[] sp = spent.get(bkey.apply(b));
                         if (sp != null && nowMs - sp[0] < b.windowMs() && sp[1] >= b.limit() - 1e-9)
                             retry = Math.max(retry, (long) Math.ceil((sp[0] + b.windowMs() - nowMs) / 1000.0));
@@ -288,6 +298,10 @@ public final class Meter implements Modules.Factory {
                         return u;
                     }).add(n);
                     for (Boundary.Budget b : budgets) {
+                        if (b.shared() != null) {
+                            if (n.cost > 0) b.shared().add(sharedId.apply(b), b.windowMs(), org.apicommons.line.Shared.windowStart(nowMs, b.windowMs()), n.cost);
+                            continue;
+                        }
                         String k = bkey.apply(b);
                         double[] sp = spent.get(k);
                         if (sp == null || nowMs - sp[0] >= b.windowMs()) spent.put(k, sp = new double[] {nowMs, 0});

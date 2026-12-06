@@ -49,6 +49,7 @@ public final class Line {
         Modules.Options options = new Modules.Options();
         List<Modules.Middleware> chain = new ArrayList<>();
         Modules.Setup setup = new Modules.Setup(config, options, floor);
+        if (floor != null && floor.shared() != null) for (Shared sh : floor.shared()) options.onStop.add(sh.start());
         for (String name : Modules.ORDER) {
             if (modules.containsKey(name) || (name.equals("rateLimit") && floor != null && !floor.limits().isEmpty())) setup.inForce().add(name);
         }
