@@ -34,13 +34,27 @@ public final class RateLimit implements Modules.Factory {
             policies.add("\"" + c.limit.name() + "\";q=" + c.limit.limit() + ";w=" + c.limit.windowMs() / 1000);
         }
         String policy = String.join(", ", policies);
+        Map<String, Counter> plans = new java.util.concurrent.ConcurrentHashMap<>(); // plan limits, by plan and settings
         return (ex, next) -> {
+            List<Counter> all = counters;
+            String pol = policy;
+            if (ex.state.get("planLimits") instanceof PlanLimits pl && pl.rate() != null) {
+                Counter pc = plans.computeIfAbsent(pl.id(), k -> new Counter(pl.rate(), new HashMap<>()));
+                all = new ArrayList<>(counters);
+                all.add(pc);
+                String p = "\"plan\";q=" + pc.limit.limit() + ";w=" + pc.limit.windowMs() / 1000;
+                pol = policy.isEmpty() ? p : policy + ", " + p;
+            }
+            if (all.isEmpty()) {
+                next.run();
+                return;
+            }
             Object consumer = ex.state.get("consumer");
             long now = System.currentTimeMillis();
             List<String> states = new ArrayList<>();
             Counter over = null;
             long retry = 0;
-            for (Counter c : counters) {
+            for (Counter c : all) {
                 String key = switch (c.limit.key()) {
                     case "global" -> "global";
                     case "consumer" -> consumer != null ? "consumer:" + consumer : "ip:" + ex.clientIp;
@@ -65,7 +79,7 @@ public final class RateLimit implements Modules.Factory {
                     retry = Math.max(retry, t);
                 }
             }
-            ex.addResponseHeader("RateLimit-Policy", policy);
+            ex.addResponseHeader("RateLimit-Policy", pol);
             ex.addResponseHeader("RateLimit", String.join(", ", states));
             if (over != null) {
                 ex.addResponseHeader("Retry-After", String.valueOf(retry));

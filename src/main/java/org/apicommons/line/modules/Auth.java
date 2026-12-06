@@ -36,8 +36,8 @@ public final class Auth implements Modules.Factory {
     private static final long LEEWAY = 60;
 
     /** One method's answer: the consumer it accepts, or why not. */
-    private record Verdict(String consumer, String plan, boolean insufficientScope) {
-        Verdict(String consumer, boolean insufficientScope) { this(consumer, null, insufficientScope); }
+    private record Verdict(String consumer, String plan, PlanLimits limits, boolean insufficientScope) {
+        Verdict(String consumer, boolean insufficientScope) { this(consumer, null, null, insufficientScope); }
         static final Verdict NO = new Verdict(null, false);
     }
 
@@ -68,6 +68,7 @@ public final class Auth implements Modules.Factory {
                 if (v.consumer() != null) {
                     ex.state.put("consumer", v.consumer());
                     if (v.plan() != null && !v.plan().isEmpty()) ex.state.put("plan", v.plan());
+                    if (v.limits() != null) ex.state.put("planLimits", v.limits());
                     next.run();
                     return;
                 }
@@ -83,24 +84,58 @@ public final class Auth implements Modules.Factory {
         };
     }
 
+    private record KeyList(List<Map<String, Object>> keys, Map<String, PlanLimits> plans) {}
+
     /** Reads and checks a keys document; one with a pinned key must carry a valid detached signature. */
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> loadKeys(String source, String keyUrl) throws ConfigError {
+    private static KeyList loadKeys(String source, String keyUrl, boolean metered) throws ConfigError {
         List<Map<String, Object>> keys;
+        Object doc;
         try {
             String raw = Modules.readSource(source);
             if (keyUrl != null) Boundary.verifySigned(source, keyUrl, raw);
-            Object doc = Config.parse(raw);
+            doc = Config.parse(raw);
             keys = doc instanceof Map<?, ?> d && d.get("keys") instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
         } catch (Exception e) {
             throw new ConfigError("modules.auth.apiKey.keys: " + e.getMessage());
+        }
+        Map<String, PlanLimits> plans = new HashMap<>();
+        if (doc instanceof Map<?, ?> d && d.get("plans") != null) {
+            if (!(d.get("plans") instanceof Map<?, ?> pm)) throw new ConfigError("keys: plans: must be a mapping");
+            for (Map.Entry<?, ?> e : pm.entrySet()) {
+                String name = String.valueOf(e.getKey()), where = "keys: plans." + name;
+                Map<String, Object> p = Modules.strict(e.getValue(), Set.of("rateLimit", "budget"), where);
+                Boundary.Limit rate = null;
+                Boundary.Budget budget = null;
+                String id = name;
+                if (p.get("rateLimit") != null) {
+                    Map<String, Object> r = Modules.strict(p.get("rateLimit"), Set.of("limit", "window"), where + ".rateLimit");
+                    long w;
+                    try { w = Modules.duration(r.get("window"), where + ".rateLimit.window"); } catch (ConfigError x) { w = 0; }
+                    if (w == 0 || !(r.get("limit") instanceof Integer n) || n < 1)
+                        throw new ConfigError(where + ".rateLimit: a limit of at least 1 and a window like 60s");
+                    rate = new Boundary.Limit("plan", n, w, "consumer");
+                    id += "|rate:" + n + "/" + w;
+                }
+                if (p.get("budget") != null) {
+                    Map<String, Object> b = Modules.strict(p.get("budget"), Set.of("limit", "window"), where + ".budget");
+                    long w;
+                    try { w = Modules.duration(b.get("window"), where + ".budget.window"); } catch (ConfigError x) { w = 0; }
+                    if (w == 0 || !(b.get("limit") instanceof Number n) || n.doubleValue() <= 0)
+                        throw new ConfigError(where + ".budget: a positive limit and a window like 24h");
+                    if (!metered) throw new ConfigError(where + ".budget: a plan budget is spent at the meter's prices, and this line declares no meter");
+                    id += "|budget:" + n.doubleValue() + "/" + w;
+                    budget = new Boundary.Budget("plan " + id, n.doubleValue(), w, "consumer");
+                }
+                if (rate != null || budget != null) plans.put(name, new PlanLimits(name, rate, budget, id));
+            }
         }
         for (int i = 0; i < keys.size(); i++) {
             Map<String, Object> k = keys.get(i);
             if (k.get("consumer") == null || (k.get("key") == null) == (k.get("sha256") == null))
                 throw new ConfigError("modules.auth.apiKey.keys[" + i + "]: needs a consumer and exactly one of key or sha256");
         }
-        return keys;
+        return new KeyList(keys, plans);
     }
 
     private static Function<Exchange, Verdict> apiKey(Map<String, Object> c, Modules.Setup setup) throws ConfigError {
@@ -110,7 +145,8 @@ public final class Auth implements Modules.Factory {
         String keyUrl = c.get("key") == null ? null : String.valueOf(c.get("key"));
         long every = c.get("refresh") == null ? 60_000 : Modules.duration(c.get("refresh"), "modules.auth.apiKey.refresh");
         if (every <= 0) throw new ConfigError("modules.auth.apiKey.refresh: a duration like 60s");
-        AtomicReference<List<Map<String, Object>>> list = new AtomicReference<>(loadKeys(source, keyUrl));
+        boolean metered = setup.config().get("modules") instanceof Map<?, ?> mods && mods.containsKey("meter");
+        AtomicReference<KeyList> list = new AtomicReference<>(loadKeys(source, keyUrl, metered));
         if (source.startsWith("http://") || source.startsWith("https://")) {
             Thread refresher = Thread.ofVirtual().name("line-auth-keys").start(() -> {
                 while (true) {
@@ -120,7 +156,7 @@ public final class Auth implements Modules.Factory {
                         return;
                     }
                     try {
-                        list.set(loadKeys(source, keyUrl));
+                        list.set(loadKeys(source, keyUrl, metered));
                     } catch (Exception e) {
                         if (Thread.currentThread().isInterrupted()) return;
                         System.err.println("line: auth: keeping the last good consumer list: " + e.getMessage());
@@ -133,11 +169,15 @@ public final class Auth implements Modules.Factory {
             String presented = in.equals("header") ? ex.header(name) : queryParam(ex.query(), name);
             if (presented == null || presented.isEmpty()) return Verdict.NO;
             String digest = Modules.sha256Hex(presented);
-            for (Map<String, Object> k : list.get()) {
+            KeyList l = list.get();
+            for (Map<String, Object> k : l.keys()) {
                 boolean hit = k.get("key") != null
                         ? MessageDigest.isEqual(String.valueOf(k.get("key")).getBytes(StandardCharsets.UTF_8), presented.getBytes(StandardCharsets.UTF_8))
                         : MessageDigest.isEqual(String.valueOf(k.get("sha256")).toLowerCase().getBytes(StandardCharsets.UTF_8), digest.getBytes(StandardCharsets.UTF_8));
-                if (hit) return new Verdict(String.valueOf(k.get("consumer")), k.get("plan") == null ? null : String.valueOf(k.get("plan")), false);
+                if (hit) {
+                    String plan = k.get("plan") == null ? null : String.valueOf(k.get("plan"));
+                    return new Verdict(String.valueOf(k.get("consumer")), plan, plan == null ? null : l.plans().get(plan), false);
+                }
             }
             return Verdict.NO;
         };

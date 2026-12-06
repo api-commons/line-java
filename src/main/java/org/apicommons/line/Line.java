@@ -44,6 +44,13 @@ public final class Line {
         if (old != null && old != s) old.options().stop();
     }
 
+    /** Whether a module the line did not declare runs anyway: rateLimit, when a boundary sets limits or API keys may carry plan limits. */
+    private static boolean implied(String name, Map<String, Object> modules, Boundary.Floor floor) {
+        if (!name.equals("rateLimit")) return false;
+        if (floor != null && !floor.limits().isEmpty()) return true;
+        return modules.get("auth") instanceof Map<?, ?> a && a.get("apiKey") != null;
+    }
+
     @SuppressWarnings("unchecked")
     static State build(Map<String, Object> config, Map<String, Object> modules, Boundary.Floor floor) throws Exception {
         Modules.Options options = new Modules.Options();
@@ -51,11 +58,10 @@ public final class Line {
         Modules.Setup setup = new Modules.Setup(config, options, floor);
         if (floor != null && floor.shared() != null) for (Shared sh : floor.shared()) options.onStop.add(sh.start());
         for (String name : Modules.ORDER) {
-            if (modules.containsKey(name) || (name.equals("rateLimit") && floor != null && !floor.limits().isEmpty())) setup.inForce().add(name);
+            if (modules.containsKey(name) || implied(name, modules, floor)) setup.inForce().add(name);
         }
         for (String name : Modules.ORDER) {
-            boolean floorLimits = name.equals("rateLimit") && floor != null && !floor.limits().isEmpty();
-            if (!modules.containsKey(name) && !floorLimits) continue;
+            if (!modules.containsKey(name) && !implied(name, modules, floor)) continue;
             Object block = modules.containsKey(name) ? modules.get(name) : null;
             if (block != null && !(block instanceof Map)) throw new ConfigError("modules." + name + ": must be a mapping");
             Modules.Middleware mw;
