@@ -9,9 +9,14 @@ import java.util.Map;
  *   line init --from <source>      write a commented configuration
  *   line check <config> [--json]   would it start? if not, why, and how to fix it
  *   line explain <config> [--json]
+ *   line mcp                       the same, as an MCP server over stdio
  */
 public final class Main {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("mcp")) {
+            Mcp.serve();
+            return;
+        }
         if (args.length > 0 && java.util.Set.of("init", "check", "explain").contains(args[0])) {
             int code = Cli.run(args[0], java.util.List.of(args).subList(1, args.length));
             System.exit(code);
