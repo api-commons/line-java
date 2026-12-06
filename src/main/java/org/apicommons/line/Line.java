@@ -27,7 +27,7 @@ public final class Line {
     private final boolean reverse;
 
     /** Everything a refresh can replace: the proxy options and the module chain. */
-    record State(Modules.Options options, List<Modules.Middleware> chain) {}
+    record State(Modules.Options options, List<Modules.Middleware> chain, Map<String, Modules.Endpoint> endpoints) {}
 
     private final AtomicReference<State> state = new AtomicReference<>();
     private static final ThreadLocal<State> CURRENT = new ThreadLocal<>();
@@ -63,7 +63,7 @@ public final class Line {
             }
             if (mw != null) chain.add(mw);
         }
-        return new State(options, chain);
+        return new State(options, chain, setup.endpoints());
     }
 
     private static Modules.Options options() { return CURRENT.get().options(); }
@@ -101,8 +101,11 @@ public final class Line {
                     return;
                 }
                 Exchange ex = new Exchange(parts[0], parts[1], headers, client, in, out);
+                Modules.Endpoint endpoint = parts[0].equals("GET") && parts[1].startsWith("/") && loopback(ex.clientIp)
+                        ? CURRENT.get().endpoints().get(ex.path()) : null;
                 try {
-                    handle(ex, 0);
+                    if (endpoint != null) endpoint.handle(ex);
+                    else handle(ex, 0);
                 } catch (Exception e) {
                     if (ex.status == 0) ex.problem(500, "Internal Server Error", String.valueOf(e.getMessage()));
                     else return;
@@ -117,6 +120,8 @@ public final class Line {
             // the client went away
         }
     }
+
+    private static boolean loopback(String ip) { return ip.startsWith("127.") || ip.equals("0:0:0:0:0:0:0:1") || ip.equals("::1"); }
 
     private void handle(Exchange ex, int i) throws Exception {
         List<Modules.Middleware> chain = CURRENT.get().chain();
@@ -230,14 +235,24 @@ public final class Line {
         sb.append("\r\n");
         OutputStream out = ex.out;
         out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+        Exchange.Tap tap = ex.tap;
+        if (tap != null) tap.start(status, all);
+        if (noBody && tap != null) tap.end();
         if (!noBody) {
-            if (upChunked) Http.copyChunked(upIn, out, true);
+            if (upChunked) {
+                Http.copyChunked(upIn, out, true, tap);
+                if (tap != null) tap.end();
+            }
             else if (length != null) {
                 long left = Long.parseLong(length.trim());
                 byte[] buf = new byte[65536];
                 while (left > 0) {
                     int n = upIn.read(buf, 0, (int) Math.min(buf.length, left));
                     if (n < 0) throw new IOException("the upstream body ended early");
+                    if (tap != null) {
+                        tap.data(buf, 0, n);
+                        if (left - n == 0) tap.end();
+                    }
                     out.write(buf, 0, n);
                     left -= n;
                 }
@@ -245,7 +260,12 @@ public final class Line {
             else {
                 byte[] buf = new byte[65536];
                 int n;
-                while ((n = upIn.read(buf)) > 0) Http.writeChunk(out, buf, n);
+                while ((n = upIn.read(buf)) > 0) {
+                    Http.writeChunk(out, buf, n);
+                    out.flush();
+                    if (tap != null) tap.data(buf, 0, n);
+                }
+                if (tap != null) tap.end();
                 out.write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
             }
         }

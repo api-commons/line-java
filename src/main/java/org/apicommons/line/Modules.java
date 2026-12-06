@@ -26,7 +26,7 @@ public final class Modules {
     private Modules() {}
 
     /** The order modules apply in, outermost first (MODULES.md). */
-    public static final List<String> ORDER = List.of("telemetry", "cors", "auth", "rateLimit", "routes", "timeouts");
+    public static final List<String> ORDER = List.of("telemetry", "cors", "auth", "rateLimit", "routes", "meter", "timeouts");
 
     /** Wraps the rest of the line with one capability. */
     public interface Middleware {
@@ -42,8 +42,14 @@ public final class Modules {
         Middleware build(Map<String, Object> block, Setup setup) throws Exception;
     }
 
-    public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) {
-        public Setup(Map<String, Object> config, Options options) { this(config, options, null); }
+    /** A path the line answers itself: GET from loopback clients only (e.g. meter's usage). */
+    public interface Endpoint {
+        void handle(Exchange ex) throws Exception;
+    }
+
+    public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary, Map<String, Endpoint> endpoints) {
+        public Setup(Map<String, Object> config, Options options) { this(config, options, null, new java.util.concurrent.ConcurrentHashMap<>()); }
+        public Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) { this(config, options, boundary, new java.util.concurrent.ConcurrentHashMap<>()); }
     }
 
     /** Settings of the core proxy that modules may change. */
@@ -63,9 +69,13 @@ public final class Modules {
             "auth", "org.apicommons.line.modules.Auth",
             "rateLimit", "org.apicommons.line.modules.RateLimit",
             "routes", "org.apicommons.line.modules.Routes",
-            "telemetry", "org.apicommons.line.modules.Telemetry"));
+            "telemetry", "org.apicommons.line.modules.Telemetry",
+            "meter", "org.apicommons.line.modules.Meter"));
 
     public static boolean provides(String name) { return MODULES.containsKey(name); }
+
+    /** The names of the modules this install provides, sorted. */
+    public static java.util.List<String> provided() { return new java.util.ArrayList<>(new TreeSet<>(MODULES.keySet())); }
 
     /** Add a module from another library, by the name of a class implementing Factory. */
     public static void register(String name, String className) { MODULES.put(name, className); }

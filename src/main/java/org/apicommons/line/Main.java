@@ -3,9 +3,20 @@ package org.apicommons.line;
 import java.nio.file.Path;
 import java.util.Map;
 
-/** Run one line from a configuration file:  java -jar line.jar <config.yaml> */
+/**
+ * The line command:
+ *   line <config>                  run a line (also: line run <config>)
+ *   line init --from <source>      write a commented configuration
+ *   line check <config> [--json]   would it start? if not, why, and how to fix it
+ *   line explain <config> [--json]
+ */
 public final class Main {
     public static void main(String[] args) {
+        if (args.length > 0 && java.util.Set.of("init", "check", "explain").contains(args[0])) {
+            int code = Cli.run(args[0], java.util.List.of(args).subList(1, args.length));
+            System.exit(code);
+        }
+        if (args.length > 0 && args[0].equals("run")) args = java.util.Arrays.copyOfRange(args, 1, args.length);
         String path = null;
         for (int i = 0; i < args.length; i++) {
             if (args[i].equals("--version")) {

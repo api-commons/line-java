@@ -25,6 +25,17 @@ public final class Exchange {
     public final List<Runnable> onFinish = new ArrayList<>();
     public int status;
 
+    /** Sees the response as it is sent: status and headers, then the body's payload bytes. */
+    public interface Tap {
+        void start(int status, List<Http.Header> headers);
+        void data(byte[] b, int off, int n);
+        /** Called once the whole body has been seen, before its last bytes are flushed to the client. */
+        default void end() {}
+    }
+
+    /** Set by a module that watches responses (meter). */
+    public Tap tap;
+
     final Socket socket;
     final InputStream in;
     final OutputStream out;
@@ -68,6 +79,9 @@ public final class Exchange {
         responseHeaders.add(new Http.Header(name, value));
     }
 
+    /** Bytes in the request body (reading it if no one has yet). */
+    public int requestBytes() throws IOException { return body().length; }
+
     byte[] body() throws IOException {
         if (body == null) body = Http.readBody(in, headers);
         return body;
@@ -87,6 +101,11 @@ public final class Exchange {
         if (!hasLength) sb.append("Content-Length: ").append(payload.length).append("\r\n");
         sb.append("\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+        if (tap != null) tap.start(status, all);
+        if (!method.equals("HEAD")) {
+            if (tap != null) tap.data(payload, 0, payload.length);
+        }
+        if (tap != null) tap.end();
         if (!method.equals("HEAD")) out.write(payload);
         out.flush();
     }

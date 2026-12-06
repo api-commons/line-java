@@ -83,7 +83,9 @@ public final class Http {
     }
 
     /** Copy a chunked body's payload to out, re-chunking it when rechunk is true. */
-    static void copyChunked(InputStream in, OutputStream out, boolean rechunk) throws IOException {
+    static void copyChunked(InputStream in, OutputStream out, boolean rechunk) throws IOException { copyChunked(in, out, rechunk, null); }
+
+    static void copyChunked(InputStream in, OutputStream out, boolean rechunk, Exchange.Tap tap) throws IOException {
         while (true) {
             String sizeLine = readLine(in);
             if (sizeLine == null) throw new EOFException("truncated chunked body");
@@ -95,8 +97,11 @@ public final class Http {
                 return;
             }
             byte[] chunk = in.readNBytes(size);
-            if (rechunk) writeChunk(out, chunk, chunk.length);
-            else out.write(chunk);
+            if (rechunk) {
+                writeChunk(out, chunk, chunk.length);
+                out.flush();
+            } else out.write(chunk);
+            if (tap != null) tap.data(chunk, 0, chunk.length);
             readLine(in);
         }
     }

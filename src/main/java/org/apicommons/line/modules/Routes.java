@@ -3,7 +3,6 @@ package org.apicommons.line.modules;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -19,7 +18,8 @@ public final class Routes implements Modules.Factory {
 
     private record Rule(String prefix, String base, String upstream, boolean strip) {}
 
-    private record Operation(String[] segments, Set<String> methods) {}
+    /** methods: lowercase method -> operationId ("" when none). */
+    private record Operation(String[] segments, Map<String, String> methods) {}
 
     @Override
     @SuppressWarnings("unchecked")
@@ -57,9 +57,14 @@ public final class Routes implements Modules.Factory {
             Object doc = Config.parse(Modules.readSource(String.valueOf(block.get("openapi"))));
             Map<String, Object> paths = doc instanceof Map<?, ?> d && d.get("paths") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
             for (Map.Entry<String, Object> e : paths.entrySet()) {
-                Set<String> methods = new HashSet<>();
+                Map<String, String> methods = new java.util.HashMap<>();
                 if (e.getValue() instanceof Map<?, ?> item)
-                    for (Object m : item.keySet()) if (METHODS.contains(String.valueOf(m).toLowerCase(Locale.ROOT))) methods.add(String.valueOf(m).toLowerCase(Locale.ROOT));
+                    for (Map.Entry<?, ?> m : item.entrySet()) {
+                        String name = String.valueOf(m.getKey()).toLowerCase(Locale.ROOT);
+                        if (!METHODS.contains(name)) continue;
+                        Object id = m.getValue() instanceof Map<?, ?> o ? o.get("operationId") : null;
+                        methods.put(name, id instanceof String str ? str : "");
+                    }
                 ops.add(new Operation(split(e.getKey()), methods));
             }
         } catch (Exception e) {
@@ -72,7 +77,9 @@ public final class Routes implements Modules.Factory {
             for (Operation op : ops) {
                 if (!matches(op.segments(), segs)) continue;
                 found = true;
-                if (op.methods().contains(ex.method.toLowerCase(Locale.ROOT))) {
+                String id = op.methods().get(ex.method.toLowerCase(Locale.ROOT));
+                if (id != null) {
+                    if (!id.isEmpty()) ex.state.put("operation", id);
                     next.run();
                     return;
                 }
