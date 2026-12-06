@@ -1,0 +1,23 @@
+name: conformance
+on: [push, pull_request]
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: impl }
+      - uses: actions/checkout@v4
+        with:
+          repository: api-commons/line-spec
+          token: ${{ secrets.LINE_SPEC_TOKEN }}
+          path: line-spec
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21', cache: maven }
+      - name: build
+        working-directory: impl
+        run: mvn -q -B package
+      - name: conformance suite (core, modules, boundaries)
+        working-directory: line-spec
+        run: node conformance/run.mjs --cmd "java -jar ../impl/target/line-0.1.0.jar {config}" --suite all
