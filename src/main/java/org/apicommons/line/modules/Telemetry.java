@@ -50,9 +50,15 @@ public final class Telemetry implements Modules.Factory {
             if (!(block.get("sampleRate") instanceof Number n) || n.doubleValue() < 0 || n.doubleValue() > 1) throw new ConfigError("modules.telemetry.sampleRate: must be between 0 and 1");
             rate = n.doubleValue();
         }
-        String endpoint = base.replaceAll("/$", "");
+        List<String> endpoints = new ArrayList<>(List.of(base.replaceAll("/$", "")));
         Object name = setup.config().get("name");
-        Map<String, Object> resource = Map.of("attributes", List.of(str("service.name", name == null ? "line" : String.valueOf(name))));
+        List<Object> attrs = new ArrayList<>(List.of(str("service.name", name == null ? "line" : String.valueOf(name))));
+        if (setup.boundary() != null) {
+            for (String u : setup.boundary().extraOtlp()) endpoints.add(u.replaceAll("/$", ""));
+            attrs.add(str("line.boundary.id", setup.boundary().id()));
+            attrs.add(str("line.boundary.version", setup.boundary().version()));
+        }
+        Map<String, Object> resource = Map.of("attributes", attrs);
         List<Rec> pending = new ArrayList<>();
 
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "line-telemetry"); t.setDaemon(true); return t; });
@@ -63,9 +69,11 @@ public final class Telemetry implements Modules.Factory {
                 batch = new ArrayList<>(pending);
                 pending.clear();
             }
-            if (signals.contains("traces")) post(endpoint + "/v1/traces", traces(batch, resource));
-            if (signals.contains("logs")) post(endpoint + "/v1/logs", logs(batch, resource));
-            if (signals.contains("metrics")) post(endpoint + "/v1/metrics", metrics(batch, resource));
+            for (String endpoint : endpoints) {
+                if (signals.contains("traces")) post(endpoint + "/v1/traces", traces(batch, resource));
+                if (signals.contains("logs")) post(endpoint + "/v1/logs", logs(batch, resource));
+                if (signals.contains("metrics")) post(endpoint + "/v1/metrics", metrics(batch, resource));
+            }
         }, 1, 1, TimeUnit.SECONDS);
 
         double sampleRate = rate;

@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -23,23 +24,40 @@ import javax.net.ssl.SSLSocketFactory;
 /** A running line: the core proxy plus the modules its configuration declares. */
 public final class Line {
     private final Map<String, Object> config;
-    private final Modules.Options options = new Modules.Options();
-    private final List<Modules.Middleware> chain = new ArrayList<>();
     private final boolean reverse;
 
-    @SuppressWarnings("unchecked")
+    /** Everything a refresh can replace: the proxy options and the module chain. */
+    record State(Modules.Options options, List<Modules.Middleware> chain) {}
+
+    private final AtomicReference<State> state = new AtomicReference<>();
+    private static final ThreadLocal<State> CURRENT = new ThreadLocal<>();
+
     public Line(Map<String, Object> config) throws Exception {
         this.config = config;
         this.reverse = "reverse".equals(config.get("mode"));
-        Map<String, Object> modules = config.get("modules") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-        Modules.Setup setup = new Modules.Setup(config, options);
+        if (config.get("boundary") == null) state.set(build(config, Boundary.modulesOf(config), null));
+        else Boundary.start(this, config);
+    }
+
+    void swap(State s) { state.set(s); }
+
+    @SuppressWarnings("unchecked")
+    static State build(Map<String, Object> config, Map<String, Object> modules, Boundary.Floor floor) throws Exception {
+        Modules.Options options = new Modules.Options();
+        List<Modules.Middleware> chain = new ArrayList<>();
+        Modules.Setup setup = new Modules.Setup(config, options, floor);
         for (String name : Modules.ORDER) {
-            if (!modules.containsKey(name)) continue;
-            if (!(modules.get(name) instanceof Map<?, ?> block)) throw new ConfigError("modules." + name + ": must be a mapping");
+            boolean floorLimits = name.equals("rateLimit") && floor != null && !floor.limits().isEmpty();
+            if (!modules.containsKey(name) && !floorLimits) continue;
+            Object block = modules.containsKey(name) ? modules.get(name) : null;
+            if (block != null && !(block instanceof Map)) throw new ConfigError("modules." + name + ": must be a mapping");
             Modules.Middleware mw = Modules.factory(name).build((Map<String, Object>) block, setup);
             if (mw != null) chain.add(mw);
         }
+        return new State(options, chain);
     }
+
+    private static Modules.Options options() { return CURRENT.get().options(); }
 
     public void serve() throws IOException {
         String listen = (String) config.get("listen");
@@ -58,13 +76,14 @@ public final class Line {
 
     private void connection(Socket client) {
         try (client) {
-            if (options.idleTimeoutMs > 0) client.setSoTimeout((int) options.idleTimeoutMs);
+            if (state.get().options().idleTimeoutMs > 0) client.setSoTimeout((int) options().idleTimeoutMs);
             InputStream in = new BufferedInputStream(client.getInputStream());
             OutputStream out = new BufferedOutputStream(client.getOutputStream());
             while (true) {
                 String requestLine = Http.readLine(in);
                 if (requestLine == null) return;
                 if (requestLine.isEmpty()) continue;
+                CURRENT.set(state.get());
                 String[] parts = requestLine.split(" ");
                 if (parts.length != 3) return;
                 List<Http.Header> headers = Http.readHeaders(in);
@@ -91,6 +110,7 @@ public final class Line {
     }
 
     private void handle(Exchange ex, int i) throws Exception {
+        List<Modules.Middleware> chain = CURRENT.get().chain();
         if (i == chain.size()) {
             core(ex);
             return;
@@ -101,7 +121,7 @@ public final class Line {
     private void core(Exchange ex) throws IOException {
         if (reverse) {
             String path = ex.path();
-            String[] routed = options.target != null ? options.target.apply(path) : null;
+            String[] routed = options().target != null ? options().target.apply(path) : null;
             URI base = URI.create(routed != null ? routed[0] : (String) config.get("upstream"));
             String basePath = base.getRawPath() == null ? "" : base.getRawPath().replaceAll("/$", "");
             String full = basePath + (routed != null ? routed[1] : path) + (ex.query().isEmpty() ? "" : "?" + ex.query());
@@ -139,9 +159,9 @@ public final class Line {
         Socket up = new Socket();
         try {
             try {
-                up.connect(new InetSocketAddress(host, port), (int) (options.connectTimeoutMs > 0 ? options.connectTimeoutMs : 30_000));
+                up.connect(new InetSocketAddress(host, port), (int) (options().connectTimeoutMs > 0 ? options().connectTimeoutMs : 30_000));
             } catch (SocketTimeoutException e) {
-                ex.problem(504, "Gateway Timeout", "no connection within " + options.connectTimeoutMs + " ms");
+                ex.problem(504, "Gateway Timeout", "no connection within " + options().connectTimeoutMs + " ms");
                 return;
             }
             Socket s = up;
@@ -165,7 +185,7 @@ public final class Line {
             upOut.write(body);
             upOut.flush();
             InputStream upIn = new BufferedInputStream(s.getInputStream());
-            s.setSoTimeout((int) options.upstreamTimeoutMs);
+            s.setSoTimeout((int) options().upstreamTimeoutMs);
             String statusLine;
             List<Http.Header> respHeaders;
             try {
@@ -173,7 +193,7 @@ public final class Line {
                 if (statusLine == null) throw new IOException("the upstream closed the connection");
                 respHeaders = Http.readHeaders(upIn);
             } catch (SocketTimeoutException e) {
-                ex.problem(504, "Gateway Timeout", "no response within " + options.upstreamTimeoutMs + " ms");
+                ex.problem(504, "Gateway Timeout", "no response within " + options().upstreamTimeoutMs + " ms");
                 return;
             }
             s.setSoTimeout(0);
@@ -233,7 +253,7 @@ public final class Line {
         Socket up = new Socket();
         try {
             up.connect(new InetSocketAddress(authority.substring(0, colon).replaceAll("[\\[\\]]", ""), Integer.parseInt(authority.substring(colon + 1))),
-                    (int) (options.connectTimeoutMs > 0 ? options.connectTimeoutMs : 30_000));
+                    (int) (options().connectTimeoutMs > 0 ? options().connectTimeoutMs : 30_000));
         } catch (IOException | RuntimeException e) {
             out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
             out.flush();

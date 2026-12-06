@@ -42,7 +42,9 @@ public final class Modules {
         Middleware build(Map<String, Object> block, Setup setup) throws Exception;
     }
 
-    public record Setup(Map<String, Object> config, Options options) {}
+    public record Setup(Map<String, Object> config, Options options, Boundary.Floor boundary) {
+        public Setup(Map<String, Object> config, Options options) { this(config, options, null); }
+    }
 
     /** Settings of the core proxy that modules may change. */
     public static final class Options {

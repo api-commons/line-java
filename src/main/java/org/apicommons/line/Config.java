@@ -54,7 +54,10 @@ public final class Config {
         }
         if (!(c.get("listen") instanceof String l) || !l.matches("([^:]*):([0-9]{1,5})"))
             errs.add("listen: " + c.get("listen") + " must be host:port");
-        if (c.containsKey("boundary")) errs.add("boundary: boundaries are not implemented in this install");
+        if (c.containsKey("boundary")) {
+            if (!(c.get("boundary") instanceof Map<?, ?> b) || !(b.get("url") instanceof String)) errs.add("boundary: {url, key} with url required");
+            else for (Object k : b.keySet()) if (!"url".equals(k) && !"key".equals(k)) errs.add("boundary." + k + ": unknown key");
+        }
         if (modulesBlock != null && !(modulesBlock instanceof Map)) {
             errs.add("modules: must be a mapping");
         } else if (modulesBlock != null) {
