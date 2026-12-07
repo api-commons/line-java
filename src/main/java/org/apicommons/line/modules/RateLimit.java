@@ -61,24 +61,30 @@ public final class RateLimit implements Modules.Factory {
             policies.add("\"" + c.limit.name() + "\";q=" + c.limit.limit() + ";w=" + c.limit.windowMs() / 1000);
         }
         String policy = String.join(", ", policies);
-        Map<String, Counter> plans = new java.util.concurrent.ConcurrentHashMap<>(); // plan limits, by plan and settings
+        Map<String, List<Counter>> plans = new java.util.concurrent.ConcurrentHashMap<>(); // plan limits, by plan and settings
         return (ex, next) -> {
             List<Counter> all = counters;
             String pol = policy;
-            if (ex.state.get("planLimits") instanceof PlanLimits pl && pl.rate() != null) {
-                Counter pc;
+            if (ex.state.get("planLimits") instanceof PlanLimits pl && !pl.rates().isEmpty()) {
+                List<Counter> pcs;
                 synchronized (plans) {
                     long t = System.currentTimeMillis();
                     plans.entrySet().removeIf(e -> { // settings replaced by a refresh, once their windows are over
                         if (e.getKey().equals(pl.id())) return false;
-                        synchronized (e.getValue().windows) { return e.getValue().sweep(t) == 0; }
+                        int open = 0;
+                        for (Counter c : e.getValue()) synchronized (c.windows) { open += c.sweep(t); }
+                        return open == 0;
                     });
-                    pc = plans.computeIfAbsent(pl.id(), k -> new Counter(pl.rate()));
+                    pcs = plans.computeIfAbsent(pl.id(), k -> pl.rates().stream().map(Counter::new).toList());
                 }
                 all = new ArrayList<>(counters);
-                all.add(pc);
-                String p = "\"plan\";q=" + pc.limit.limit() + ";w=" + pc.limit.windowMs() / 1000;
-                pol = policy.isEmpty() ? p : policy + ", " + p;
+                StringBuilder p = new StringBuilder(policy);
+                for (Counter pc : pcs) {
+                    all.add(pc);
+                    if (p.length() > 0) p.append(", ");
+                    p.append("\"").append(pc.limit.name()).append("\";q=").append(pc.limit.limit()).append(";w=").append(pc.limit.windowMs() / 1000);
+                }
+                pol = p.toString();
             }
             if (all.isEmpty()) {
                 next.run();
