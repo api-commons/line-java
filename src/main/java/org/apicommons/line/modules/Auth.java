@@ -126,12 +126,14 @@ public final class Auth implements Modules.Factory {
                 if (p.get("rateLimit") != null) {
                     List<?> items = p.get("rateLimit") instanceof List<?> l ? l : List.of(p.get("rateLimit"));
                     if (items.isEmpty()) throw new ConfigError(where + ".rateLimit: {limit, window} or a list of them");
+                    Set<Long> seen = new HashSet<>();
                     for (Object item : items) {
                         Map<String, Object> r = Modules.strict(item, Set.of("limit", "window"), where + ".rateLimit");
                         long w;
                         try { w = Modules.duration(r.get("window"), where + ".rateLimit.window"); } catch (ConfigError x) { w = 0; }
                         if (w == 0 || !(r.get("limit") instanceof Integer n) || n < 1)
                             throw new ConfigError(where + ".rateLimit: a limit of at least 1 and a window like 60s");
+                        if (!seen.add(w)) throw new ConfigError(where + ".rateLimit: two limits with the window " + r.get("window"));
                         String limitName = items.size() > 1 ? "plan-" + r.get("window") : "plan";
                         rates.add(new Boundary.Limit(limitName, n, w, "consumer"));
                         id += "|rate:" + n + "/" + w;
@@ -397,7 +399,7 @@ public final class Auth implements Modules.Factory {
             if (apiKey != null) {
                 String name = String.valueOf(apiKey.get("name"));
                 String presented = "query".equals(apiKey.get("in")) ? queryParam(ex.query(), name) : ex.header(name);
-                if ("query".equals(apiKey.get("in")) ? presented != null : presented != null && !presented.isEmpty()) return Verdict.NO;
+                if (presented != null && !presented.isEmpty()) return Verdict.NO;
             }
             String plan = defaultPlan;
             String origin = ex.header("origin");
