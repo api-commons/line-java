@@ -111,6 +111,13 @@ public final class Line {
                     return;
                 }
                 Exchange ex = new Exchange(parts[0], parts[1], headers, client, in, out);
+                if (config.get("health") instanceof String health && (parts[0].equals("GET") || parts[0].equals("HEAD"))
+                        && parts[1].startsWith("/") && ex.path().equals(health)) {
+                    ex.respond(200, List.of(new Http.Header("Content-Type", "application/json")), "{\"status\":\"ok\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    String conn = Http.get(headers, "connection");
+                    if (parts[2].equals("HTTP/1.0") || (conn != null && conn.equalsIgnoreCase("close"))) return;
+                    continue;
+                }
                 Modules.Endpoint endpoint = parts[0].equals("GET") && parts[1].startsWith("/") && loopback(ex.clientIp)
                         ? CURRENT.get().endpoints().get(ex.path()) : null;
                 try {

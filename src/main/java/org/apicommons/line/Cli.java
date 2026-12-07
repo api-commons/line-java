@@ -28,7 +28,7 @@ public final class Cli {
         }
     }
 
-    private static final String SETTINGS = "line, name, mode, listen, upstream, boundary and modules";
+    private static final String SETTINGS = "line, name, mode, listen, upstream, health, boundary and modules";
 
     static String fixFor(String path, String msg) {
         if (path.equals("line")) return "set line: \"0.1\"";

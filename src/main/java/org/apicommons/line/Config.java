@@ -17,7 +17,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 /** Reading a line's configuration, and refusing anything it cannot honor. */
 public final class Config {
     public static final String SPEC_VERSION = "0.1";
-    private static final Set<String> KEYS = Set.of("line", "name", "mode", "listen", "upstream", "boundary", "modules");
+    private static final Set<String> KEYS = Set.of("line", "name", "mode", "listen", "upstream", "health", "boundary", "modules");
 
     private Config() {}
 
@@ -41,6 +41,8 @@ public final class Config {
         for (String k : c.keySet()) if (!KEYS.contains(k)) errs.add(k + ": unknown key");
         if (!SPEC_VERSION.equals(String.valueOf(c.get("line"))) || !(c.get("line") instanceof String))
             errs.add("line: " + c.get("line") + " is not a supported version (this install speaks " + SPEC_VERSION + ")");
+        if (c.containsKey("health") && !(c.get("health") instanceof String h && h.startsWith("/")))
+            errs.add("health: " + c.get("health") + " must be a path starting with /");
         Object mode = c.get("mode");
         Object modulesBlock = c.get("modules");
         if ("reverse".equals(mode)) {
