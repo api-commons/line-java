@@ -24,7 +24,11 @@ public final class Routes implements Modules.Factory {
     @Override
     @SuppressWarnings("unchecked")
     public Modules.Middleware build(Map<String, Object> block, Modules.Setup setup) throws Exception {
-        Modules.strict(block, Set.of("openapi", "overlay", "rules"), "modules.routes");
+        Modules.strict(block, Set.of("openapi", "overlay", "unmatched", "rules"), "modules.routes");
+        Object unmatched = block.get("unmatched");
+        if (unmatched != null && !"reject".equals(unmatched) && !"pass".equals(unmatched))
+            throw new ConfigError("modules.routes.unmatched: reject or pass, not " + unmatched);
+        boolean pass = "pass".equals(unmatched);
         if (block.containsKey("overlay")) throw new ConfigError("modules.routes.overlay: not provided by this install");
         List<Rule> rules = new ArrayList<>();
         if (block.get("rules") instanceof List<?> list) {
@@ -55,6 +59,26 @@ public final class Routes implements Modules.Factory {
         List<Operation> ops = new ArrayList<>();
         try {
             Object doc = Config.parse(Modules.readSource(String.valueOf(block.get("openapi"))));
+            String base = "";
+            if (doc instanceof Map<?, ?> d0 && d0.get("servers") instanceof List<?> servers && !servers.isEmpty()
+                    && servers.get(0) instanceof Map<?, ?> server && server.get("url") != null) {
+                // Paths are relative to the server: the first server's path prefixes them all.
+                String u = String.valueOf(server.get("url"));
+                if (server.get("variables") instanceof Map<?, ?> vars)
+                    for (Map.Entry<?, ?> v : vars.entrySet())
+                        if (v.getValue() instanceof Map<?, ?> vm && vm.get("default") != null)
+                            u = u.replace("{" + v.getKey() + "}", String.valueOf(vm.get("default")));
+                int i = u.indexOf("://");
+                if (i >= 0) {
+                    u = u.substring(i + 3);
+                    int j = u.indexOf('/');
+                    u = j >= 0 ? u.substring(j) : "";
+                }
+                int q = -1;
+                for (int k = 0; k < u.length(); k++) if (u.charAt(k) == '?' || u.charAt(k) == '#') { q = k; break; }
+                if (q >= 0) u = u.substring(0, q);
+                base = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
+            }
             Map<String, Object> paths = doc instanceof Map<?, ?> d && d.get("paths") instanceof Map<?, ?> p ? (Map<String, Object>) p : Map.of();
             for (Map.Entry<String, Object> e : paths.entrySet()) {
                 Map<String, String> methods = new java.util.HashMap<>();
@@ -65,7 +89,7 @@ public final class Routes implements Modules.Factory {
                         Object id = m.getValue() instanceof Map<?, ?> o ? o.get("operationId") : null;
                         methods.put(name, id instanceof String str ? str : "");
                     }
-                ops.add(new Operation(split(e.getKey()), methods));
+                ops.add(new Operation(split(base + "/" + e.getKey().replaceFirst("^/", "")), methods));
             }
         } catch (Exception e) {
             throw new ConfigError("modules.routes.openapi: " + e.getMessage());
@@ -84,6 +108,7 @@ public final class Routes implements Modules.Factory {
                     return;
                 }
             }
+            if (pass) { next.run(); return; }
             if (found) ex.problem(405, "Method Not Allowed", ex.method + " is not an operation on " + ex.path());
             else ex.problem(404, "Not Found", ex.path() + " is not in this API");
         };
