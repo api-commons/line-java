@@ -119,7 +119,7 @@ public final class Modules {
         if ("file".equals(u.getScheme())) return Files.readString(Path.of(u));
         if ("http".equals(u.getScheme()) || "https".equals(u.getScheme())) {
             try {
-                HttpResponse<String> r = CLIENT.send(HttpRequest.newBuilder(u).timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> r = CLIENT.send(Hub.authorize(HttpRequest.newBuilder(u), uri).timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
                 if (r.statusCode() != 200) throw new IOException(uri + ": HTTP " + r.statusCode());
                 return r.body();
             } catch (InterruptedException e) {

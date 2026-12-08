@@ -39,6 +39,7 @@ public final class Main {
         Map<String, Object> config;
         try {
             config = Config.load(Path.of(path));
+            Hub.start(config);
             line = new Line(config);
         } catch (Exception e) {
             System.err.println("line: refusing to start: " + e.getMessage());

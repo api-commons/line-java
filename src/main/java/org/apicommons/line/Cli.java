@@ -28,7 +28,7 @@ public final class Cli {
         }
     }
 
-    private static final String SETTINGS = "line, name, mode, listen, upstream, health, boundary and modules";
+    private static final String SETTINGS = "line, name, mode, listen, upstream, health, boundary, hub and modules";
 
     static String fixFor(String path, String msg) {
         if (path.equals("line")) return "set line: \"0.1\"";
@@ -42,6 +42,8 @@ public final class Cli {
             String m = path.substring("modules.".length());
             return "correct modules." + m + " as https://github.com/api-commons/line-spec/blob/main/MODULES.md#" + m.toLowerCase(Locale.ROOT) + " describes it";
         }
+        if (path.equals("hub.token")) return "set the environment variable or file hub.token names to the line token the hub issued (HUB.md)";
+        if (path.startsWith("hub")) return "correct hub as https://github.com/api-commons/line-spec/blob/main/HUB.md describes it";
         if (path.startsWith("boundary"))
             return "check the boundary URL can be fetched, is signed with the pinned key if one is set, and that this line declares every module the boundary requires (BOUNDARIES.md)";
         if (!path.isEmpty()) return "remove " + path + ": a line accepts " + SETTINGS;
@@ -78,7 +80,9 @@ public final class Cli {
     /** Everything a line does before it listens; an empty list means it would start. */
     public static List<Issue> check(Path file) {
         try {
-            new Line(Config.load(file));
+            Map<String, Object> c = Config.load(file);
+            Hub.start(c);
+            new Line(c);
             return List.of();
         } catch (Throwable e) {
             return issuesOf(e);

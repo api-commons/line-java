@@ -117,7 +117,7 @@ public final class Telemetry implements Modules.Factory {
 
     // Dropped on failure: telemetry never holds up the line.
     private static void post(String url, Object body) {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(3))
+        HttpRequest req = org.apicommons.line.Hub.authorize(HttpRequest.newBuilder(URI.create(url)), url).timeout(Duration.ofSeconds(3))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(Json.write(body))).build();
         Modules.client().sendAsync(req, HttpResponse.BodyHandlers.discarding()).exceptionally(e -> null);
     }

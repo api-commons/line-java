@@ -17,7 +17,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 /** Reading a line's configuration, and refusing anything it cannot honor. */
 public final class Config {
     public static final String SPEC_VERSION = "0.1";
-    private static final Set<String> KEYS = Set.of("line", "name", "mode", "listen", "upstream", "health", "boundary", "modules");
+    private static final Set<String> KEYS = Set.of("line", "name", "mode", "listen", "upstream", "health", "boundary", "hub", "modules");
 
     private Config() {}
 
@@ -56,6 +56,13 @@ public final class Config {
         }
         if (!(c.get("listen") instanceof String l) || !l.matches("([^:]*):([0-9]{1,5})"))
             errs.add("listen: " + c.get("listen") + " must be host:port");
+        if (c.containsKey("hub")) {
+            List<String> hubErrs = new ArrayList<>();
+            Hub.validate(c.get("hub"), hubErrs);
+            if (hubErrs.isEmpty()) Hub.expand(c);
+            errs.addAll(hubErrs);
+            modulesBlock = c.get("modules");
+        }
         if (c.containsKey("boundary")) {
             if (!(c.get("boundary") instanceof Map<?, ?> b) || !(b.get("url") instanceof String)) errs.add("boundary: {url, key} with url required");
             else for (Object k : b.keySet()) if (!"url".equals(k) && !"key".equals(k)) errs.add("boundary." + k + ": unknown key");
