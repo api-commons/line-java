@@ -265,7 +265,9 @@ public final class Meter implements Modules.Factory {
             rec.onEnd = () -> {
                 String host = host(ex);
                 Object opState = ex.state.get("operation");
+                String mcp = opState instanceof String s0 && !s0.isEmpty() ? null : mcpTool(ex);
                 String op = opState instanceof String s && !s.isEmpty() ? s
+                        : mcp != null ? mcp
                         : direction.equals("consumed") ? ex.method + " " + host
                         : ex.method + " /" + ex.path().replaceFirst("^/", "").split("/", 2)[0];
                 String consumer = who.isEmpty() ? "anonymous" : who;
@@ -423,5 +425,24 @@ public final class Meter implements Modules.Factory {
         }
 
         private static long n(Object o) { return o instanceof Number x ? x.longValue() : 0; }
+    }
+
+    /** "tools/call <name>" for a POST whose JSON body (at most 1 MiB) is one JSON-RPC 2.0 tools/call message (MODULES.md#meter); null otherwise. */
+    static String mcpTool(org.apicommons.line.Exchange ex) {
+        try {
+            if (!"POST".equals(ex.method)) return null;
+            String ct = ex.header("Content-Type");
+            if (ct == null || !ct.toLowerCase(java.util.Locale.ROOT).contains("json")) return null;
+            byte[] b = ex.requestBody();
+            if (b.length == 0 || b.length > (1 << 20)) return null;
+            String text = new String(b, StandardCharsets.UTF_8).strip();
+            if (!text.startsWith("{")) return null;
+            if (!(org.apicommons.line.Config.parse(text) instanceof Map<?, ?> m)) return null;
+            if (!"2.0".equals(m.get("jsonrpc")) || !"tools/call".equals(m.get("method"))) return null;
+            if (!(m.get("params") instanceof Map<?, ?> p) || !(p.get("name") instanceof String n) || n.isEmpty()) return null;
+            return "tools/call " + n;
+        } catch (Exception e) {
+            return null;
+        }
     }
 }

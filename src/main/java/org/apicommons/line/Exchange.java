@@ -82,6 +82,9 @@ public final class Exchange {
     /** Bytes in the request body (reading it if no one has yet). */
     public int requestBytes() throws IOException { return body().length; }
 
+    /** The request body (reading it if no one has yet); it reaches the upstream unchanged. */
+    public byte[] requestBody() throws IOException { return body(); }
+
     byte[] body() throws IOException {
         if (body == null) body = Http.readBody(in, headers);
         return body;
